@@ -53,6 +53,10 @@ looking for.
   the favourites workflow keeps itself alive, polling every 10 minutes (off by default;
   see [docs/SETUP.es.md](docs/SETUP.es.md) §8).
 - **Health alerts** when a source fails repeatedly or suddenly returns nothing.
+  A separate alarm goes to every working channel when the AI stops scoring, a channel cannot
+  deliver, a model is retired or a favourite source keeps failing.
+- **No blind alerts when the AI is down**: scheduled groups hold new jobs and retry every hour;
+  after 24 h the ones that match a role family are sent marked as unscored.
 - **Application tracker in Telegram**: every per-job alert has ⭐ Interested · ✅ Applied ·
   🗣 Interview · ❌ Discard buttons. Presses are saved in `tracker/applications.csv` in the private
   repo, a file you can also edit on the GitHub website. `/status` and `/pending` commands. There is

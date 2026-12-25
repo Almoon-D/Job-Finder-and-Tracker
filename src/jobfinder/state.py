@@ -4,6 +4,8 @@
                        cached AI verdicts.
 ``state/runs.json``  – scheduling bookkeeping per group and health per source, and (with
                        ``notify.routing``) the ids of the chats the bots created.
+``state/pending.json`` – jobs waiting for an AI score (the AI failed), with what is needed to score them.
+``state/health.json``  – failure streaks of the AI and the channels, for the alarms.
 """
 
 from __future__ import annotations
@@ -45,6 +47,12 @@ class State:
         # channel ("discord" | "telegram") -> chat name -> id of the channel / topic the bot created or adopted.
         # Kept apart from `runs` so a run without routing writes runs.json exactly as before.
         self.destinations: dict[str, dict[str, Any]] = {}
+        self.pending_path = self.dir / "pending.json"
+        self.health_path = self.dir / "health.json"
+        self.pending: dict[str, dict[str, dict[str, Any]]] = {}  # group -> job key -> {since, tried, job}
+        self.health: dict[str, dict[str, Any]] = {}  # "ai", "ai:<provider>", "channel:<name>"
+        self._touched_pending: set[str] = set()
+        self._touched_health: set[str] = set()
         self._index: dict[str, set[str]] | None = None  # fingerprint / canonical URL -> job keys
         self._touched: dict[str, set[str]] = {"sources": set(), "monitors": set()}
         # True when something worth committing changed (new jobs, notifications, health changes...).
@@ -60,9 +68,13 @@ class State:
             for k in ("groups", "sources", "monitors"):
                 self.runs[k] = loaded.get(k, {})
             self.destinations = loaded.get("destinations", {})
+        if self.pending_path.exists():
+            self.pending = json.loads(self.pending_path.read_text(encoding="utf-8"))
+        if self.health_path.exists():
+            self.health = json.loads(self.health_path.read_text(encoding="utf-8"))
 
-    def save(self) -> None:
-        self.prune()
+    def save(self, now: datetime | None = None) -> None:
+        self.prune(now)
         self.dir.mkdir(parents=True, exist_ok=True)
         self.seen_path.write_text(
             json.dumps({"jobs": self.seen}, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8"
@@ -71,6 +83,9 @@ class State:
         self.runs_path.write_text(
             json.dumps(runs, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8"
         )
+        for path, data in ((self.pending_path, self.pending), (self.health_path, self.health)):
+            if data or path.exists():
+                path.write_text(json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True) + "\n", "utf-8")
 
     def merge_with_disk(self) -> None:
         """Merge the version currently on disk (e.g. pushed by a concurrent run) into memory."""
@@ -100,6 +115,11 @@ class State:
             for k, theirs in other.runs[section].items():
                 if k not in self._touched[section]:
                     self.runs[section][k] = theirs
+        for mine, theirs_all, touched in ((self.pending, other.pending, self._touched_pending),
+                                          (self.health, other.health, self._touched_health)):
+            for k, theirs in theirs_all.items():
+                if k not in touched:
+                    mine[k] = theirs
         for channel, routes in other.destinations.items():
             ours = self.destinations.setdefault(channel, {})
             for route, theirs in routes.items():
@@ -302,3 +322,32 @@ class State:
     def monitor(self, key: str) -> dict[str, Any]:
         self._touched["monitors"].add(key)
         return self.runs["monitors"].setdefault(key, {})
+
+    # ------------------------------------------------------------- pending
+    def set_pending(self, group: str, entries: dict[str, dict[str, Any]]) -> None:
+        """Replace the group's queue of jobs waiting for an AI score."""
+        if entries == self.pending.get(group, {}):
+            return
+        self._touched_pending.add(group)
+        self.pending[group] = entries  # kept when empty: a merge must not bring the old queue back
+        self.material = True
+
+    # -------------------------------------------------------------- health
+    def record_health(self, key: str, ok: bool, detail: str = "") -> None:
+        info = self.health.get(key, {})
+        if ok:
+            if not info.get("streak"):
+                return
+            # alerted_at stays: a problem that comes and goes must not raise a new alarm every time
+            new: dict[str, Any] = {**info, "streak": 0, "detail": ""}
+        else:
+            new = {**info, "streak": min(info.get("streak", 0) + 1, MAX_PERSISTED_STREAK), "detail": detail[:200]}
+        if new != info:
+            self._touched_health.add(key)
+            self.health[key] = new
+            self.material = True
+
+    def mark_alerted(self, key: str, now: datetime) -> None:
+        self._touched_health.add(key)
+        self.health.setdefault(key, {})["alerted_at"] = iso(now)
+        self.material = True

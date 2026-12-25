@@ -11,8 +11,10 @@ from .destinations import Destinations
 
 
 async def send_all(config: Config, http: Http, n: Notification,
-                   destinations: Destinations | None = None) -> tuple[int, int]:
-    """Returns (channels attempted, channels that succeeded). ``destinations`` turns on ``notify.routing``."""
+                   destinations: Destinations | None = None,
+                   results: dict[str, str] | None = None) -> tuple[int, int]:
+    """Returns (channels attempted, channels that succeeded). ``destinations`` turns on ``notify.routing``.
+    ``results`` is filled with {channel: "" if sent, else why not}."""
     attempted = succeeded = 0
     if not any(cls(config, http).enabled() for cls in ALL_CHANNELS):
         log.warn("notify: no channel is enabled in config.yaml (set e.g. `notify: {telegram: {enabled: true}}`)")
@@ -24,6 +26,8 @@ async def send_all(config: Config, http: Http, n: Notification,
         try:
             await channel.send(n)
             succeeded += 1
+            if results is not None:
+                results[channel.name] = ""
             log.info(f"  notify/{channel.name}: sent")
         except Exception as exc:  # a failing channel must not stop the others
             # Error text may include the chat/webhook id in URLs: print the type only.
@@ -34,6 +38,8 @@ async def send_all(config: Config, http: Http, n: Notification,
             else:
                 why = type(exc).__name__
             log.warn(f"notify/{channel.name}: failed ({why})")
+            if results is not None:
+                results[channel.name] = why
             log.detail(f"{channel.name}: {exc!r}")
     return attempted, succeeded
 

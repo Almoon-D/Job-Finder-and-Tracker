@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .config.schema import Config
 from .i18n import t
+from .models import fuzzy_company
 from .notify.base import Report
 from .state import State, parse_iso
 from .stats import RunStats, sum_days
@@ -20,6 +21,7 @@ from .tracker.store import STATUSES, Tracker, parse_status, status_label
 
 TOP_COMPANIES = 10
 TOP_SOURCES = 5
+MIN_BLIND = 2  # one job missed by a company's own site can be chance
 MIN_MARKS = 5  # ✅/❌ answers needed before the acceptance table is shown
 POSITIVE = {"interested", "applied", "interview", "offer", "rejected"}  # you wanted it; "discarded" is the ❌
 SKIPPED_REASONS = {"already_notified", "baseline"}  # not decisions: the job was simply not new
@@ -72,6 +74,30 @@ def _table(headers: list[str], rows: list[list[object]]) -> list[str]:
     out = ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
     out += ["| " + " | ".join(_cell(c) for c in row) + " |" for row in rows]
     return out + [""]
+
+
+def _blind_spots(config: Config, state: State, start: datetime, end: datetime) -> Counter:
+    """{company: jobs that came from a job board although the company's own site is also a source and never
+    matched them}. A sign that the direct source is missing jobs (or reading their place wrong)."""
+    boards, direct = set(), {}
+    for s in config.sources:
+        if not s.enabled:
+            continue
+        if s.group == "boards" or s.type == "linkedin":
+            boards.add(s.key)
+        elif s.group != "recruiters":
+            direct.setdefault(fuzzy_company(s.display_company), set()).add(s.key)
+    matched = {(v.get("src"), v.get("fp")) for v in state.seen.values() if v.get("tgt")}
+    out: Counter = Counter()
+    for entry in state.seen.values():
+        if entry.get("src") not in boards or entry.get("dup_of"):
+            continue
+        if not any((d := parse_iso(ts)) and start <= d < end for ts in entry.get("notified", {}).values()):
+            continue
+        keys = direct.get(fuzzy_company(entry.get("company") or ""))
+        if keys and not any((k, entry.get("fp")) in matched for k in keys):
+            out[entry["company"]] += 1
+    return Counter({company: n for company, n in out.items() if n >= MIN_BLIND})
 
 
 def build_weekly(config: Config, state: State, tracker: Tracker | None, data_dir: Path, end: datetime,
@@ -177,6 +203,11 @@ def build_weekly(config: Config, state: State, tracker: Tracker | None, data_dir
         source_lines.append(f"⚠️ {t(lang, 'w_problems')}: " + "; ".join(
             f"{names[k]} ({zero if p == 'zero' else p})" for k, p in problems.items()))
 
+    blind = _blind_spots(config, state, start, end)
+    blind_line = f"{t(lang, 'w_blind')}: {_joined(blind)}" if blind else ""
+    if blind:
+        source_lines.append(blind_line)
+
     sections = [(t(lang, "w_new", n=total), new_lines or [none]),
                 (t(lang, "w_funnel"), funnel_lines)]
     if tracker is not None:
@@ -211,6 +242,8 @@ def build_weekly(config: Config, state: State, tracker: Tracker | None, data_dir
         else:
             md += [t(lang, "tracker_empty"), ""]
     md += [f"## {t(lang, 'w_sources')}", "", f"- {source_lines[0]}", ""]
+    if blind:
+        md += [f"- {blind_line}", ""]
     rows = []
     for key in names:
         s = stats["sources"].get(key, {})

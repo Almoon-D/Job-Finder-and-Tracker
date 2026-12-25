@@ -38,7 +38,7 @@ on:
         type: string
         default: ""
       data_ref:
-        description: "validate / test-source / dry-run: branch of the private data repo to read (default: its main branch)"
+        description: "validate / test-source / test-ai / dry-run: branch of the private data repo to read (default: its main branch)"
         type: string
         default: ""
 
@@ -72,7 +72,7 @@ jobs:
           token: ${{ secrets.DATA_REPO_TOKEN }}
           path: data
           # Only the modes that never push: a real run must always read and save the main branch.
-          ref: ${{ contains(fromJSON('["validate", "test-source", "dry-run"]'), inputs.mode) && inputs.data_ref || '' }}
+          ref: ${{ contains(fromJSON('["validate", "test-source", "test-ai", "dry-run"]'), inputs.mode) && inputs.data_ref || '' }}
 
       - uses: astral-sh/setup-uv@v6
         with:

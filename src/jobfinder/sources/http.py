@@ -12,6 +12,10 @@ import httpx
 from ..config.schema import HttpConfig
 
 RETRY_STATUS = {429, 500, 502, 503, 504, 999}
+# Discord asks bots to identify themselves like this; with a browser User-Agent it answers
+# 403 "internal network error". https://docs.discord.com/developers/reference#user-agent
+DISCORD_UA = "DiscordBot (https://github.com/Almoon-D/Job-Finder-and-Tracker, 1.0)"
+DISCORD_HOSTS = {"discord.com", "discordapp.com"}
 
 
 class HttpError(Exception):
@@ -61,6 +65,8 @@ class Http:
         last_exc: Exception | None = None
         retry_on = RETRY_STATUS if retry_statuses is None else retry_statuses
         retries = self.cfg.retries if retries is None else retries
+        if urlsplit(url).hostname in DISCORD_HOSTS:
+            kwargs["headers"] = {**(kwargs.get("headers") or {}), "User-Agent": DISCORD_UA}
         for attempt in range(retries + 1):
             try:
                 async with self._sem(url):

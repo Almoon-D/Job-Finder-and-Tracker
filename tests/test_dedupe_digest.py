@@ -228,7 +228,7 @@ async def test_ai_success_resets_the_failure_count(monkeypatch):
     ok = {"choices": [{"message": {"content": json.dumps({"results": [{"id": "0", "score": 70}]})}}]}
     route = respx.post("https://a.example.test/v1/chat/completions").mock(side_effect=[
         httpx.Response(503), httpx.Response(200, json=ok), httpx.Response(503), httpx.Response(200, json=ok)])
-    cfg = make_config(llm={"enabled": True, "batch_size": 1, "max_provider_failures": 2, "providers": [
+    cfg = make_config(llm={"enabled": True, "batch_size": 1, "max_provider_failures": 2, "retries": 0, "providers": [
         {"name": "a", "base_url": "https://a.example.test/v1", "model": "m", "api_key_env": "KEY_A"}]})
     jobs = [Job("s", str(i), "Product Manager", f"https://j.test/{i}", "Acme") for i in range(4)]
     async with Http() as http:
@@ -294,14 +294,21 @@ async def test_ai_time_budget_counts_concurrent_requests_once(monkeypatch):
 
 
 @respx.mock
-async def test_ai_network_failure_is_not_retried_on_the_same_provider(monkeypatch):
+async def test_ai_network_failure_is_retried_after_waiting(monkeypatch):
     monkeypatch.setenv("KEY_A", "a")
+    waits: list[float] = []
+
+    async def sleep(seconds, *_a):
+        waits.append(seconds)
+
+    monkeypatch.setattr("asyncio.sleep", sleep)
     route = respx.post("https://a.example.test/v1/chat/completions").mock(side_effect=httpx.ConnectTimeout("slow"))
     cfg = make_config(llm={"enabled": True, "providers": [
         {"name": "a", "base_url": "https://a.example.test/v1", "model": "m", "api_key_env": "KEY_A"}]})
     async with Http() as http:
         verdicts = await LLMMatcher(cfg, http).score([Job("s", "1", "Product Manager", "https://j.test/1", "Acme")])
-    assert route.call_count == 1 and verdicts == {}
+    assert route.call_count == 3 and verdicts == {}
+    assert waits == [10, 30]
 
 
 @respx.mock
