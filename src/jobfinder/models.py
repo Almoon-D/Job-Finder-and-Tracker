@@ -79,6 +79,7 @@ class Job:
     reason: str | None = None
     experience: str | None = None
     already_alerted: bool = False
+    unscored: bool = False  # sent without an AI score because the AI kept failing
     also_on: list[str] = field(default_factory=list)
     coverage_match: bool = False
 

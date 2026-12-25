@@ -243,6 +243,10 @@ class LLMConfig(_Model):
     max_calls_per_run: int = Field(30, ge=1)
     description_chars: int = Field(1800, ge=200)
     timeout_seconds: float = 90
+    retries: int = Field(
+        2, ge=0, description="Extra rounds over the providers when they all fail with a passing error (503, timeout)."
+    )
+    retry_wait_seconds: float = Field(10, ge=0, description="Wait before the first extra round; it triples each time.")
     max_provider_failures: int = Field(
         2, ge=1, description="A provider that fails this many requests in a row is skipped for the rest of the run."
     )

@@ -34,7 +34,11 @@ on:
         type: boolean
         default: false
       source:
-        description: "test-source: source number as shown in the logs, e.g. 7 (a name would appear in the public log)"
+        description: "test-source: source number(s) as shown in the logs, e.g. 7 or 7,12-15 (a name would appear in the public log)"
+        type: string
+        default: ""
+      data_ref:
+        description: "validate / test-source / test-ai / dry-run: branch of the private data repo to read (default: its main branch)"
         type: string
         default: ""
 
@@ -42,9 +46,10 @@ permissions:
   contents: read
 
 # tracker-sync (cron-job.org, every 1–3 h) has its own queue: GitHub cancels the *pending* run of a
-# concurrency group when another one is queued, and a sync must never replace a real run.
+# concurrency group when another one is queued, and a sync must never replace a real run. The same goes
+# for test-source and validate, which save nothing.
 concurrency:
-  group: jobfinder-${{ inputs.mode == 'tracker-sync' && 'tracker' || 'main' }}
+  group: jobfinder-${{ inputs.mode == 'tracker-sync' && 'tracker' || contains(fromJSON('["test-source", "validate"]'), inputs.mode) && 'test' || 'main' }}
   cancel-in-progress: false
 
 jobs:
@@ -66,6 +71,8 @@ jobs:
           repository: ${{ vars.DATA_REPO }}
           token: ${{ secrets.DATA_REPO_TOKEN }}
           path: data
+          # Only the modes that never push: a real run must always read and save the main branch.
+          ref: ${{ contains(fromJSON('["validate", "test-source", "test-ai", "dry-run"]'), inputs.mode) && inputs.data_ref || '' }}
 
       - uses: astral-sh/setup-uv@v6
         with:

@@ -55,6 +55,7 @@ class Notification:
     sent: list[tuple[str, str, str, int]] = field(default_factory=list)  # (job id, job key, chat, message id)
     layouts: list[tuple[str, int, list[str], int]] = field(default_factory=list)  # grouped: chat, message, jids, start
     report: Report | None = None
+    waiting: int = 0  # jobs held until the AI can score them
     silent: bool = False  # delivered without a sound (the Resumen index: every offer already rings in its own chat)
     show_sources: bool = True  # the "sources: n/m" footer line (only the chat that carries the health report)
 
@@ -102,6 +103,8 @@ class Notification:
         extra = []
         if job.score is not None:
             extra.append(f"⭐ {t(self.lang, 'fit')} {job.score}/100")
+        if job.unscored:
+            extra.append(f"❔ {t(self.lang, 'unscored')}")
         if job.experience:
             extra.append(f"🎓 {t(self.lang, 'exp')} {job.experience} {t(self.lang, 'years')}")
         if extra:
@@ -147,6 +150,8 @@ class Notification:
             bits.append(f"📍 {job.location_text[:60]}")
         if job.score is not None:
             bits.append(f"⭐ {job.score}")
+        if job.unscored:
+            bits.append(f"❔ {t(self.lang, 'unscored')}")
         ref = job.posted_at or job.first_seen or self.now
         bits.append(f"🕒 {'~' if job.posted_precision == 'relative' else ''}{ref.astimezone(self.tz):%d/%m}")
         if job.already_alerted:
