@@ -398,3 +398,19 @@ async def test_jsonld_sitemap_skips_a_failing_page(tmp_path):
         await build_adapter(ctx).fetch()
     assert broken.called
     await ctx.http.aclose()
+
+
+@respx.mock
+async def test_jsonld_sitemap_reads_titles_from_the_urls_without_fetching_pages(tmp_path):
+    sitemap = """<urlset>
+      <url><loc>https://recruiter.example.test/jobs/banquero-a-privado-a-gand%C3%ADa_101</loc>
+           <lastmod>2026-09-26T15:16+00:00</lastmod></url>
+      <url><loc>https://recruiter.example.test/jobs/old-job_100</loc><lastmod>2026-01-01</lastmod></url>
+    </urlset>"""
+    respx.get("https://recruiter.example.test/sitemap.xml").mock(return_value=httpx.Response(200, text=sitemap))
+    ctx = ctx_for(tmp_path, type="jsonld_sitemap", url="https://recruiter.example.test/sitemap.xml",
+                  title_regex=r"/jobs/([^/]+)_\d+$", default_location="Spain")
+    async with ctx.http:
+        jobs = await build_adapter(ctx).fetch()
+    assert [(j.title, j.locations, j.posted_at.date().isoformat()) for j in jobs] == [
+        ("Banquero a privado a gandía", ["Spain"], "2026-09-26")]

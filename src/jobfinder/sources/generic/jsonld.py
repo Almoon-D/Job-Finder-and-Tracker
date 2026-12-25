@@ -8,6 +8,12 @@ index them. This adapter needs no site-specific code::
       url: https://recruiter.example/sitemap.xml   # sitemap or sitemap index
       url_pattern: "/jobs?/"                        # regex that job URLs match
       max_urls: 60                                  # pages fetched per run (newest first)
+
+Job pages rendered with JavaScript carry no JSON-LD. If their URLs contain the title, read it from there
+(no page is fetched; the date is the sitemap's ``lastmod``)::
+
+      title_regex: "/jobs/([^/]+)_\\d+$"            # group 1: the title slug
+      default_location: Spain                       # these jobs have no location of their own
 """
 
 from __future__ import annotations
@@ -15,8 +21,9 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
+from urllib.parse import unquote
 
 from selectolax.parser import HTMLParser
 
@@ -121,6 +128,8 @@ class JsonLdSitemap(Adapter):
             elif self.ctx.now - dt <= window:
                 fresh.append((u, dt))
         fresh.sort(key=lambda e: e[1] or self.ctx.now, reverse=True)
+        if self.params.get("title_regex"):
+            return self._jobs_from_urls(fresh[:max_urls])
         urls = [u for u, _ in fresh[:max_urls]]
         # Concurrent, within the per-host limit of the HTTP client; one broken page must not hide the others.
         pages = await asyncio.gather(*(self.http.get_text(u) for u in urls), return_exceptions=True)
@@ -138,6 +147,18 @@ class JsonLdSitemap(Adapter):
                 jobs.append(job)
         if errors and len(errors) == len(urls):
             raise errors[0]
+        return jobs
+
+    def _jobs_from_urls(self, entries: list[tuple[str, datetime | None]]) -> list[Job]:
+        title_rx = re.compile(self.params["title_regex"])
+        place = self.params.get("default_location")
+        jobs = []
+        for url, modified in entries:
+            m = title_rx.search(unquote(url))
+            title = " ".join(m.group(1).replace("-", " ").split()) if m else ""
+            if title:
+                jobs.append(self.job(url, title[0].upper() + title[1:], url, locations=[place] if place else [],
+                                     posted_at=modified, posted_precision="date" if modified else "unknown"))
         return jobs
 
 
