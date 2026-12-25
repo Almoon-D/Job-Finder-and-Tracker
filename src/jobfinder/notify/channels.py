@@ -66,6 +66,8 @@ def footer_lines(n: Notification) -> list[str]:
         lines.insert(0, t(n.lang, "elsewhere", n=n.also_elsewhere))
     if n.hidden_count:
         lines.insert(0, t(n.lang, "more", n=n.hidden_count))
+    if n.waiting:
+        lines.insert(0, t(n.lang, "waiting", n=n.waiting))
     if n.problems:
         lines.append(f"⚠️ {t(n.lang, 'health')}: " + "; ".join(n.problems))
     return lines

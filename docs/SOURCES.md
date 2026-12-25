@@ -326,7 +326,8 @@ Recruiter sites rarely run a mainstream ATS. What usually works, by platform:
 Check `robots.txt` first: do not read disallowed paths, honour `Crawl-delay` with `delay_seconds`,
 and use `use_ai: false` when it says `Content-Signal: ai-input=no`. Job sites answer datacenter
 IPs differently from home connections, so confirm a new source from Actions with
-`mode: test-source` (source number) or a `dry-run` of its group.
+`mode: test-source` (source numbers, e.g. `7` or `7,12-15`) or a `dry-run` of its group. To try a config change
+before merging it, push it to a branch of the private repo and give that branch in `data_ref`.
 
 ## Adding a new adapter (developers)
 

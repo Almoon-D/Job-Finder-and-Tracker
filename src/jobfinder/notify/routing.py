@@ -99,7 +99,8 @@ class Router:
                 n, jobs=jobs, format="per_job" if highlights else n.format,
                 priority="high" if highlights else n.priority,
                 problems=list(n.problems) if carries else [],
-                show_sources=carries, also_elsewhere=n.also_elsewhere if carries else 0)))
+                show_sources=carries, also_elsewhere=n.also_elsewhere if carries else 0,
+                waiting=n.waiting if carries else 0)))
         return plans
 
 
