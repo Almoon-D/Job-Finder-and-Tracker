@@ -7,6 +7,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ...dates import parse_date
+from ...matching.location import with_country
 from ...models import Job
 from ..base import Adapter, register
 from ..util import html_to_text
@@ -134,6 +135,12 @@ class Workday(Adapter):
         job.description = html_to_text(info.get("jobDescription"))
         locs = [info.get("location"), *(info.get("additionalLocations") or [])]
         locs = [x for x in locs if x]
+        # Listings often omit the country ('Guadalajara'): the details name it, for the main location only.
+        country = (info.get("country") or {}).get("descriptor")
+        if country:
+            job.extra["country"] = country
+            if info.get("location"):
+                locs[0] = with_country(locs[0], country)
         if locs:
             job.locations = locs
         if info.get("startDate"):
