@@ -32,7 +32,8 @@ _COUNTRY_EXTRA: dict[str, list[str]] = {
     "LU": ["Luxembourg", "Luxemburgo", "Luxemburg"],
     "IE": ["Ireland", "Irlanda", "Irlande"],
     "AT": ["Austria", "Autriche", "Österreich"],
-    "AE": ["United Arab Emirates", "UAE", "Emiratos Árabes Unidos", "Emirats Arabes Unis", "Dubai"],
+    "AE": ["United Arab Emirates", "UAE", "Emiratos Árabes Unidos", "Emirats Arabes Unis", "Dubai",
+           "Abu Dhabi", "Abu Dabi", "DIFC", "ADGM"],
     "MC": ["Monaco", "Mónaco"],
     "AD": ["Andorra", "Andorre"],
     "SG": ["Singapore", "Singapur", "Singapour"],
@@ -45,6 +46,25 @@ _COUNTRY_EXTRA: dict[str, list[str]] = {
     "UY": ["Uruguay"],
     "PA": ["Panama", "Panamá"],
 }
+# States and provinces that identify the country when the site does not name it: 'Jalisco, Guadalajara, 44670'.
+# They only count as a whole comma-separated part, so a street such as 'Calle Hidalgo' is no evidence.
+# New York and Washington are left out: they are usually written as cities ('New York, London, Geneva').
+_REGIONS: dict[str, list[str]] = {
+    "MX": ["Aguascalientes", "Baja California", "Baja California Sur", "Campeche", "Chiapas", "Chihuahua", "Coahuila",
+           "Coahuila de Zaragoza", "Colima", "Estado de México", "Guanajuato", "Guerrero", "Hidalgo", "Jalisco", "Michoacán",
+           "Michoacán de Ocampo", "Morelos", "Nayarit", "Nuevo León", "Oaxaca", "Puebla", "Querétaro", "Quintana Roo",
+           "San Luis Potosí", "Sinaloa", "Sonora", "Tabasco", "Tamaulipas", "Tlaxcala", "Veracruz", "Yucatán", "Zacatecas"],
+    "CO": ["Antioquia", "Bolívar", "Cundinamarca", "Norte de Santander"],
+    "VE": ["Anzoátegui", "Carabobo"],
+}
+_US_STATES_AS_CITIES = {"new york", "washington"}
+# Names that contain another place's name but are somewhere else ('Nuevo León' is not León, Spain).
+_COMPOUNDS = ("nuevo leon", "ponce de leon", "puebla de zaragoza", "norte de santander", "lake zurich")
+# Districts that GeoNames lists as cities. Alone they are everyday words or exist in every country
+# ('SUC. APODACA CENTRO'), so they say nothing about where a job is.
+_NOT_CITIES = {"business bay", "centro", "delicias", "gracia", "las aguilas", "latina", "pueblo nuevo", "retiro",
+               "sagrada familia", "santa lucia", "valdefuentes", "ventas"}
+_AND_MORE = re.compile(r"\s*(?:\+|\by\b|\band\b|\bund\b|\bet\b)\s*\d+\s+(?:more|m[áa]s|weitere|autres?)\b.*$", re.I | re.S)
 _REMOTE = re.compile(r"\b(remote|remoto|teletrabajo|t[ée]l[ée]travail|home ?office|work from home)\b", re.I)
 
 
@@ -135,9 +155,58 @@ def major_cities(country: str, min_population: int = 50000) -> frozenset[str]:
     for c in cities.values():
         if c["countrycode"] == country and c["population"] >= min_population:
             n = normalize_text(c["name"])
-            if len(n) >= 4:
+            if len(n) >= 4 and n not in _NOT_CITIES:
                 out.add(n)
     return frozenset(out)
+
+
+@lru_cache(maxsize=1)
+def _places() -> tuple[dict[str, set[str]], dict[str, dict[str, int]]]:
+    """(official city name -> countries, any city name -> {country: largest population})."""
+    _, cities = _geonames()
+    official: dict[str, set[str]] = {}
+    known: dict[str, dict[str, int]] = {}
+    for c in cities.values():
+        cc = c["countrycode"]
+        official.setdefault(normalize_text(c["name"]), set()).add(cc)
+        for n in {normalize_text(x) for x in [c["name"], *(c.get("alternatenames") or [])] if _latin(x)}:
+            by_country = known.setdefault(n, {})
+            by_country[cc] = max(by_country.get(cc, 0), c["population"])
+    return official, known
+
+
+@lru_cache(maxsize=1)
+def _regions() -> dict[str, str]:
+    """Normalized state/province name -> country."""
+    import geonamescache
+
+    out = {normalize_text(n): iso2 for iso2, names in _REGIONS.items() for n in names}
+    for state in geonamescache.GeonamesCache().get_us_states().values():
+        name = normalize_text(state["name"])
+        if name not in _US_STATES_AS_CITIES:
+            out[name] = "US"
+    return out
+
+
+def _elsewhere(loc: str, name: str, country: str) -> bool:
+    """Whether ``name`` ('Guadalajara'), in a location that names no country, is a namesake outside ``country``.
+
+    The other parts of the location tell: a state or province of another country that has a city with that name
+    ('Jalisco, Guadalajara'), or a city that only exists there, if its namesake is the larger one
+    ('Monterrey, Guadalajara' is Mexico; 'Madrid, Bogotá' is still Spain although Colombia has a small Madrid).
+    """
+    official, known = _places()
+    namesakes = known.get(name, {})
+    for part in {normalize_text(p) for p in re.split(r"[,;|/·]", loc)} - {name, ""}:
+        region = _regions().get(part)
+        if region and region != country and region in namesakes:
+            return True
+        countries = official.get(part, set())
+        if len(countries) == 1 and country not in countries:
+            (other,) = countries
+            if namesakes.get(other, 0) > namesakes.get(country, 0):
+                return True
+    return False
 
 
 def _contains(haystack: str, needle: str) -> bool:
@@ -151,6 +220,7 @@ def _codes_in(raw: str) -> set[str]:
     ('Bern, BE, CH', 'Toronto, ON, CA'), so they only count as the first or last
     non-numeric part of the location.
     """
+    raw = _AND_MORE.sub("", raw)  # 'GUADALAJARA, Jalisco, MX y 2 más…'
     iso3_to_2 = {v: k for k, v in _iso3().items()}
     out = {iso3_to_2[t] for t in re.findall(r"(?<![A-Za-z])[A-Z]{3}(?![A-Za-z])", raw) if t in iso3_to_2}
     parts = [p.strip() for p in re.split(r"[,;|/\-]", raw) if p.strip() and not p.strip().isdigit()]
@@ -158,6 +228,11 @@ def _codes_in(raw: str) -> set[str]:
         if re.fullmatch(r"[A-Z]{2}", tok) and tok in country_aliases():
             out.add(tok)
     return out
+
+
+def with_country(loc: str, country: str | None) -> str:
+    """Append a country known from elsewhere (job details, the source's config) unless the text names one."""
+    return f"{loc}, {country}" if loc and country and not countries_in(loc) else loc
 
 
 def countries_in(raw: str) -> set[str]:
@@ -176,12 +251,22 @@ class _Target:
 
     def matches(self, loc: str, norm: str, mentioned: set[str]) -> bool:
         if self.city_names:
-            return any(_contains(norm, n) for n in self.city_names) and (not mentioned or self.country is None or self.country in mentioned)
+            if mentioned and self.country is not None and self.country not in mentioned:
+                return False
+            return self._names_city(loc, norm, self.city_names, mentioned)
         if self.country is None:
             return False
         if self.country in mentioned:
             return self.include_remote or not _REMOTE.search(loc)
-        return not mentioned and any(_contains(norm, n) for n in major_cities(self.country))
+        return not mentioned and self._names_city(loc, norm, major_cities(self.country), mentioned)
+
+    def _names_city(self, loc: str, norm: str, names: frozenset[str], mentioned: set[str]) -> bool:
+        for compound in _COMPOUNDS:
+            norm = norm.replace(compound, " ")
+        return any(
+            _contains(norm, n) and (bool(mentioned) or self.country is None or not _elsewhere(loc, n, self.country))
+            for n in names
+        )
 
 
 class LocationMatcher:

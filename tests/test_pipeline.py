@@ -408,3 +408,37 @@ async def test_ai_outage_is_reported_as_its_own_reason(tmp_path, monkeypatch):
     rejected = json.loads((tmp_path / "runs" / "last_run.json").read_text())["groups"]["company_sites"]["rejected"]
     assert rejected.get("ai_unavailable") == 1 and "no_keyword" not in rejected
     assert "verdict" not in State(tmp_path).seen["secret-corp:9"]  # not cached: the next run tries again
+
+
+NAMESAKES = [
+    {"id": "mx", "title": "Product Manager", "locations": ["Guadalajara"], "posted": "2026-09-27T06:00:00+00:00"},
+    {"id": "es", "title": "Data Analyst", "locations": ["Guadalajara"], "posted": "2026-09-27T06:00:00+00:00"},
+]
+
+
+@respx.mock
+async def test_country_found_in_the_details_drops_a_namesake_city(tmp_path, monkeypatch):
+    """'Guadalajara' looks like Spain until the job page says Mexico."""
+    async def enrich(self, job):
+        job.extra["country"] = "Mexico" if job.native_id == "mx" else "Spain"
+        job.locations = ["Office 12"]  # worded differently: the listed place still counts
+
+    monkeypatch.setattr(FakeAdapter, "enrich", enrich)
+    respx.post(url__regex=r"https://api\.telegram\.org/.*").mock(return_value=httpx.Response(200, json={"ok": True}))
+    write_config(tmp_path, jobs=NAMESAKES)
+    cfg = (tmp_path / "config.yaml").read_text(encoding="utf-8").replace("{country: DE}", "{country: ES}")
+    (tmp_path / "config.yaml").write_text(cfg, encoding="utf-8")
+    await run(None, tmp_path, groups=["company_sites"], now=NOW)
+    seen = State(tmp_path).seen
+    assert seen["secret-corp:es"]["notified"] and not seen["secret-corp:mx"]["notified"]
+
+
+@respx.mock
+async def test_location_country_of_a_source(tmp_path):
+    respx.post(url__regex=r"https://api\.telegram\.org/.*").mock(return_value=httpx.Response(200, json={"ok": True}))
+    write_config(tmp_path, jobs=NAMESAKES)
+    cfg = (tmp_path / "config.yaml").read_text(encoding="utf-8").replace("{country: DE}", "{country: ES}")
+    (tmp_path / "config.yaml").write_text(cfg.replace("type: fake", "type: fake\n    location_country: MX"), encoding="utf-8")
+    await run(None, tmp_path, groups=["company_sites"], now=NOW)
+    seen = State(tmp_path).seen
+    assert seen["secret-corp:es"]["loc"] == "Guadalajara, Mexico" and not seen["secret-corp:es"]["notified"]
