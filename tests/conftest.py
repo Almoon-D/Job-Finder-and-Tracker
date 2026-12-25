@@ -67,3 +67,9 @@ def make_config(**overrides: Any) -> Config:
 @pytest.fixture
 def now() -> datetime:
     return NOW
+
+
+@pytest.fixture(autouse=True)
+def _state_clock(monkeypatch):
+    """Saving prunes jobs unseen for 90 days: use the tests' date, or the fixtures expire as time goes by."""
+    monkeypatch.setattr("jobfinder.state.now_utc", lambda: NOW)
