@@ -56,6 +56,19 @@ class Filters(_Model):
     )
 
 
+class Programs(_Model):
+    """Graduate / analyst / talent programmes: listed for months and with entry rules of their own."""
+
+    title_any: list[str] = Field(
+        default_factory=list, description="Title keywords that mark a programme ('graduate*' = prefix). Empty = off."
+    )
+    max_age_days: float = Field(
+        45.0, gt=0,
+        description="Programmes use this window instead of the group's max_age_days (if longer), and are notified "
+                    "even if they were already listed when the source was added.",
+    )
+
+
 class Experience(_Model):
     min_years: float | None = None
     max_years: float | None = None
@@ -438,6 +451,7 @@ class Config(_Model):
     role_families: list[RoleFamily] = Field(default_factory=list)
     filters: Filters = Field(default_factory=Filters)
     experience: Experience = Field(default_factory=Experience)
+    programs: Programs = Field(default_factory=Programs)
     locations: list[LocationSpec] = Field(default_factory=list)
     coverage: Coverage = Field(default_factory=Coverage)
     groups: dict[str, Group] = Field(default_factory=dict)

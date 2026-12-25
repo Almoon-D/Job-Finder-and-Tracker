@@ -38,6 +38,23 @@ than one family, list them all.
 is in the title (restrict `role_families` to unambiguous families to avoid noise). Use it for
 sites whose `robots.txt` opts out of AI use (`Content-Signal: ai-input=no`), or to save quota.
 
+### Graduate and talent programmes
+
+Programmes break two assumptions of the normal filters: they stay open for months, and they ask for less
+experience than you may have. List their title words once, at the top level of `config.yaml`:
+
+```yaml
+programs:
+  title_any: [graduate*, trainee*, talent program*]   # * = prefix
+  max_age_days: 45                                    # used instead of the group's window, if longer
+```
+
+A matching job is notified even if it was already listed when its source was added, is never dropped by
+`experience.hard`, and is sent to the AI with the sentences that state who may apply. `exclude_title_any`
+still wins, so remove `graduate`, `trainee` or years such as `2027` from it. Say in `llm.extra_instructions`
+how to score programmes whose rules you do not meet. Many companies publish programmes on a separate
+student portal: add it as its own source.
+
 Sources whose optional credentials are missing (`infojobs`, `adzuna`, `email_alerts`) are
 **skipped**: the log says `source #n: skipped (no credentials: set …)`, they do not count as
 failures and trigger no health alert. They start working as soon as the secrets exist.

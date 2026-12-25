@@ -1,0 +1,117 @@
+"""Graduate / talent programmes: longer window, no baseline, and their entry rules reach the AI."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+
+from jobfinder.matching.llm import _job_payload, _system_prompt, criteria_hash
+from jobfinder.matching.pipeline import Runner
+from jobfinder.matching.rules import eligibility_text, is_program
+from jobfinder.models import Job, normalize_text
+from jobfinder.sources.http import Http
+from jobfinder.state import State
+
+from .conftest import NOW, make_config
+
+PROGRAMS = {"title_any": ["graduate*", "trainee*"], "max_age_days": 45}
+
+
+def _job(title: str, description: str = "") -> Job:
+    return Job(source_key="s", native_id="1", title=title, url="https://x.test/1", company="X",
+               description=description)
+
+
+async def _titles(tmp_path, jobs, **overrides) -> tuple[list[str], dict[str, int]]:
+    config = make_config(
+        sources=[{"name": "Bank", "type": "fake", "jobs": jobs}],
+        role_families=[{"name": "product", "include_any": ["product"]}], **overrides,
+    )
+    async with Http(config.http) as http:
+        runner = Runner(config, State(tmp_path), http, NOW)
+        out = await runner.run_group("company_sites", config.groups["company_sites"])
+    return sorted(j.title for j in out.jobs), out.rejected
+
+
+def _listing(title: str, days_ago: int | None, job_id: str, description: str = "") -> dict:
+    posted = (NOW - timedelta(days=days_ago)).isoformat() if days_ago is not None else None
+    return {"id": job_id, "title": title, "locations": ["Berlin, Germany"], "posted": posted,
+            "description": description}
+
+
+LISTING = [
+    _listing("Product Graduate Programme 2027", 30, "1"),
+    _listing("Product Trainee", None, "2"),  # undated and already listed on the first run
+    _listing("Product Graduate Programme 2026", 60, "3"),
+    _listing("Product Lead", 30, "4"),
+    _listing("Product Owner", None, "5"),
+]
+
+
+async def test_programs_get_a_longer_window_and_no_baseline(tmp_path):
+    titles, rejected = await _titles(tmp_path, LISTING, programs=PROGRAMS)
+    assert titles == ["Product Graduate Programme 2027", "Product Trainee"]
+    assert rejected == {"too_old": 2, "baseline": 1}
+
+
+async def test_without_programs_nothing_changes(tmp_path):
+    titles, rejected = await _titles(tmp_path, LISTING)
+    assert titles == []
+    assert rejected == {"too_old": 3, "baseline": 2}
+
+
+async def test_hard_experience_does_not_drop_programs(tmp_path):
+    text = "1-2 years of experience"
+    titles, _ = await _titles(
+        tmp_path, [_listing("Product Graduate", 1, "1", text), _listing("Product Lead", 1, "2", text)],
+        programs=PROGRAMS, experience={"min_years": 4, "max_years": 8, "hard": True},
+    )
+    assert titles == ["Product Graduate"]
+
+
+def test_title_exclusions_still_win_over_programs():
+    config = make_config(programs=PROGRAMS)
+    assert is_program(_job("Graduate Programme 2027_Private Bank"), config)
+    assert not is_program(_job("Private Banker"), config)
+    assert not is_program(_job("Graduate"), make_config())
+
+
+@pytest.mark.parametrize("sentence", [
+    "Possess no more than 12 months full-time, relevant work experience",
+    "Perfect for students graduating between June 2026 and June 2027",
+    "You are in your final year of university or graduated",
+    "Recién titulados en ADE o Economía",
+    "Máximo 2 años de experiencia",
+    "Diplômé depuis moins de 12 mois",
+])
+def test_eligibility_sentences_are_found(sentence):
+    text = f"We are a bank. {'Great culture and benefits. ' * 5}{sentence}. Apply now."
+    assert sentence in eligibility_text(text)
+    assert "Apply now" not in eligibility_text(text)
+
+
+def test_eligibility_is_bounded():
+    long_line = "word " * 200 + "two years of experience " + "word " * 200
+    assert len(eligibility_text(long_line)) <= 300
+    assert len(eligibility_text("You graduated in 2026 from place one. " + " ".join(
+        f"Graduated in {n} from a university with a long name." for n in range(100)))) <= 700
+    assert eligibility_text("") == ""
+
+
+def test_ai_gets_the_entry_rules_that_the_description_limit_cuts():
+    config = make_config(programs=PROGRAMS, llm={"enabled": True, "description_chars": 200})
+    rule = "Possess no more than 12 months of work experience."
+    job = _job("Graduate Programme", "About us. " * 100 + rule)
+    payload = _job_payload(0, job, config)
+    assert rule not in payload["description"]
+    assert payload["program"] is True and rule in payload["eligibility"]
+    assert set(_job_payload(0, _job("Private Banker", rule), config)) == {
+        "id", "company", "title", "location", "description"}
+    assert '"program": true' in _system_prompt(config)
+    assert '"program": true' not in _system_prompt(make_config())
+    assert criteria_hash(config) != criteria_hash(make_config())
+
+
+def test_underscore_separates_words():
+    assert normalize_text("Programme 2027_Private Bank") == "programme 2027 private bank"

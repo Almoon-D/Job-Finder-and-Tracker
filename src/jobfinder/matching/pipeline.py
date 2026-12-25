@@ -16,7 +16,7 @@ from ..sources.http import Http
 from ..state import State
 from .llm import LLMMatcher, criteria_hash
 from .location import LocationMatcher
-from .rules import excluded, experience_out_of_range, extract_experience, family_by_keywords
+from .rules import excluded, experience_out_of_range, extract_experience, family_by_keywords, is_program
 
 MAX_ENRICH_PER_GROUP = 60
 MAX_BLOCKED_LISTED = 25  # scored matches skipped by a source's role_families that are listed in last_run.json
@@ -147,14 +147,17 @@ class Runner:
                 if self.state.notified_in(job, name):
                     out.reject("already_notified")
                     continue
-                if job.posted_at is None and job.kind == "job":
+                # Programmes stay open for months: a longer window, and no baseline.
+                program = job.kind == "job" and is_program(job, self.config)
+                if job.posted_at is None and job.kind == "job" and not program:
                     # Undated jobs present when a source is first added are the baseline, never "new".
                     if first_run:
                         self.state.mark_baseline(job)
                     if self.state.is_baseline(job):
                         out.reject("baseline")
                         continue
-                if not self._fresh(job, group.max_age_days):
+                max_age = max(group.max_age_days, self.config.programs.max_age_days) if program else group.max_age_days
+                if not self._fresh(job, max_age):
                     out.reject("too_old")
                     continue
                 candidates.append((job, source, adapter))  # type: ignore[arg-type]
@@ -183,7 +186,9 @@ class Runner:
         # Full descriptions only for the survivors (and only those not already scored).
         to_enrich = [
             (j, a) for j, s, a in stage2
-            if s.fetch_details and not j.description and j.kind == "job"
+            if s.fetch_details and j.kind == "job"
+            # A listing may carry only a teaser: a programme needs the full text, where its entry rules are.
+            and (not j.description or is_program(j, self.config))
             and self.state.cached_verdict(j, self.criteria) is None and not j.extra.get("multi_location")
         ]
         await self._enrich(to_enrich[:MAX_ENRICH_PER_GROUP])
@@ -211,7 +216,7 @@ class Runner:
             if job.description and excluded(job, self.config, source):
                 out.reject("excluded")
                 continue
-            if self.config.experience.hard and experience_out_of_range(job, self.config):
+            if self.config.experience.hard and not is_program(job, self.config) and experience_out_of_range(job, self.config):
                 out.reject("experience")
                 continue
             job.experience = extract_experience(job.description)[2]
