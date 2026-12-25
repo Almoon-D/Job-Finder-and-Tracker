@@ -6,6 +6,7 @@ from datetime import timedelta
 
 import pytest
 
+from jobfinder.matching import queue
 from jobfinder.matching.llm import _job_payload, _system_prompt, criteria_hash
 from jobfinder.matching.pipeline import Runner
 from jobfinder.matching.rules import eligibility_text, is_program
@@ -115,3 +116,12 @@ def test_ai_gets_the_entry_rules_that_the_description_limit_cuts():
 
 def test_underscore_separates_words():
     assert normalize_text("Programme 2027_Private Bank") == "programme 2027 private bank"
+
+
+def test_entry_rules_survive_the_ai_retry_queue():
+    config = make_config(programs=PROGRAMS)
+    rule = "Possess no more than 12 months of work experience."
+    job = _job("Graduate Programme", "About us. " * 600 + rule)
+    restored = queue.load(queue.entry(job, None, NOW)["job"])
+    assert len(restored.description) < len(job.description)
+    assert rule in _job_payload(0, restored, config)["eligibility"]
