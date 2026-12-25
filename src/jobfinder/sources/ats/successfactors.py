@@ -7,8 +7,7 @@ Two flavours exist:
   Naturgy) answer an empty list unless the site locale is sent: set ``locale: es_ES``.
 * Recruiting Marketing ("RMK") sites on a custom domain (e.g. careers.example.com,
   pages like /job/<slug>/<id>/) – configure ``type: successfactors`` and the site
-  root as ``url`` (with its brand path if it has one: careers.example.com/Brand/).
-  The newest jobs are read from the search page and details from
+  root as ``url``. The newest jobs are read from the search page and details from
   the schema.org microdata of each job page.
 """
 
@@ -80,11 +79,6 @@ class SuccessFactors(Adapter):
         parts = urlsplit(self.params["url"])
         return f"{parts.scheme}://{parts.netloc}"
 
-    @property
-    def search_url(self) -> str:
-        """Sites with several brands search under the brand path: /Brand/search/."""
-        return f"{self.root}{urlsplit(self.params['url']).path.rstrip('/').removesuffix('/search')}/search/"
-
     async def _rmk_search(self, query: str, pages: int) -> list[Job]:
         jobs: list[Job] = []
         locale = self.params.get("locale")
@@ -94,7 +88,7 @@ class SuccessFactors(Adapter):
                       "startrow": page * (page_size or PAGE)}
             if locale:
                 params["locale"] = locale
-            html = await self.http.get_text(self.search_url, params=params)
+            html = await self.http.get_text(f"{self.root}/search/", params=params)
             tree = HTMLParser(html)
             rows = tree.css("tr.data-row")
             for row in rows:

@@ -414,13 +414,3 @@ async def test_jsonld_sitemap_reads_titles_from_the_urls_without_fetching_pages(
         jobs = await build_adapter(ctx).fetch()
     assert [(j.title, j.locations, j.posted_at.date().isoformat()) for j in jobs] == [
         ("Banquero a privado a gandía", ["Spain"], "2026-09-26")]
-
-
-@pytest.mark.parametrize("url, search", [
-    ("https://careers.example.test/", "https://careers.example.test/search/"),
-    ("https://careers.example.test", "https://careers.example.test/search/"),
-    ("https://careers.example.test/Brand/", "https://careers.example.test/Brand/search/"),
-    ("https://careers.example.test/Brand/search/", "https://careers.example.test/Brand/search/"),
-])
-def test_successfactors_search_keeps_the_brand_path(tmp_path, url, search):
-    assert build_adapter(ctx_for(tmp_path, type="successfactors", url=url)).search_url == search
