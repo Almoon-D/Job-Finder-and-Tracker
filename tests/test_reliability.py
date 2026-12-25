@@ -116,13 +116,13 @@ async def test_retired_model_is_reported_and_others_keep_browser_agent(monkeypat
 
 def test_blind_spot_when_a_board_has_jobs_the_company_site_never_matched(tmp_path):
     cfg = make_config(groups={"company_sites": {"times": ["09:00"]}, "boards": {"times": ["11:00"]}},
-                      sources=[{"name": "UBS", "type": "fake"}, {"name": "Board", "type": "fake", "group": "boards"}])
+                      sources=[{"name": "Acme Bank", "type": "fake"}, {"name": "Board", "type": "fake", "group": "boards"}])
     state = State(tmp_path)
     for i in range(2):
-        state.seen[f"board:{i}"] = {"src": "board", "company": "UBS", "fp": f"f{i}", "tgt": "Ginebra",
+        state.seen[f"board:{i}"] = {"src": "board", "company": "Acme Bank", "fp": f"f{i}", "tgt": "Ginebra",
                                     "notified": {"boards": iso(NOW)}}
-        state.seen[f"ubs:{i}"] = {"src": "ubs", "company": "UBS", "fp": f"f{i}"}  # seen, but in no target place
+        state.seen[f"acme-bank:{i}"] = {"src": "acme-bank", "company": "Acme Bank", "fp": f"f{i}"}  # seen, but in no target place
     window = (NOW - timedelta(days=7), NOW + timedelta(days=1))
-    assert _blind_spots(cfg, state, *window) == {"UBS": 2}
-    state.seen["ubs:0"]["tgt"] = "Ginebra"
+    assert _blind_spots(cfg, state, *window) == {"Acme Bank": 2}
+    state.seen["acme-bank:0"]["tgt"] = "Ginebra"
     assert _blind_spots(cfg, state, *window) == {}
