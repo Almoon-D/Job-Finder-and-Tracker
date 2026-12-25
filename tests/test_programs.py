@@ -10,7 +10,7 @@ from jobfinder.matching import queue
 from jobfinder.matching.llm import _job_payload, _system_prompt, criteria_hash
 from jobfinder.matching.pipeline import Runner
 from jobfinder.matching.rules import eligibility_text, is_program
-from jobfinder.models import Job, normalize_text
+from jobfinder.models import Job, Verdict, normalize_text
 from jobfinder.sources.http import Http
 from jobfinder.state import State
 
@@ -125,3 +125,30 @@ def test_entry_rules_survive_the_ai_retry_queue():
     restored = queue.load(queue.entry(job, None, NOW)["job"])
     assert len(restored.description) < len(job.description)
     assert rule in _job_payload(0, restored, config)["eligibility"]
+
+
+async def test_program_titles_reach_the_ai_without_a_family_keyword(tmp_path):
+    config = make_config(
+        programs=PROGRAMS, llm={"enabled": True},
+        sources=[
+            {"name": "Board", "type": "fake", "require_keyword_match": True,
+             "jobs": [_listing("Global Markets Graduate", 1, "1"), _listing("Global Markets Lead", 1, "2")]},
+            {"name": "Hotel", "type": "fake", "require_keyword_match": True, "role_families": ["product"],
+             "jobs": [_listing("Front Desk Trainee", 1, "3")]},
+        ],
+    )
+    sent: list[str] = []
+
+    class FakeAI:
+        available = True
+
+        async def score(self, jobs):
+            sent.extend(j.title for j in jobs)
+            return {j.key: Verdict(80, "product", True, None, "ok") for j in jobs}
+
+    async with Http(config.http) as http:
+        runner = Runner(config, State(tmp_path), http, NOW)
+        runner.llm = FakeAI()
+        out = await runner.run_group("company_sites", config.groups["company_sites"])
+    assert sent == ["Global Markets Graduate"] == [j.title for j in out.jobs]
+    assert out.rejected == {"no_keyword": 2}

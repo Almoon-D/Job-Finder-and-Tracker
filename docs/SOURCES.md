@@ -50,7 +50,8 @@ programs:
 ```
 
 A matching job is notified even if it was already listed when its source was added, is never dropped by
-`experience.hard`, and is sent to the AI with the sentences that state who may apply. `exclude_title_any`
+`experience.hard`, reaches the AI without a role-family keyword (except at sources with `role_families`), and
+is sent with the sentences that state who may apply. `exclude_title_any`
 still wins, so remove `graduate`, `trainee` or years such as `2027` from it. Say in `llm.extra_instructions`
 how to score programmes whose rules you do not meet. Many companies publish programmes on a separate
 student portal: add it as its own source.
