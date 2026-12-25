@@ -12,12 +12,21 @@ from typing import Any
 
 from ..models import Job
 from ..state import State, iso, parse_iso
+from .rules import eligibility_text
 
 SEND_UNSCORED_AFTER = timedelta(hours=24)
 KEEP = timedelta(days=7)
 RETRY_AFTER = timedelta(minutes=50)  # just under the hourly tick
 MAX_PER_GROUP = 300
 DESCRIPTION_CHARS = 4000
+
+
+def _shorten(description: str) -> str:
+    """Cut a long posting, keeping the entry rules a programme states after the cut."""
+    if len(description) <= DESCRIPTION_CHARS:
+        return description
+    rules = eligibility_text(description[DESCRIPTION_CHARS:])
+    return description[:DESCRIPTION_CHARS] + (f"\n{rules}" if rules else "")
 
 
 def entry(job: Job, since: str | None, now: datetime) -> dict[str, Any]:
@@ -27,7 +36,7 @@ def entry(job: Job, since: str | None, now: datetime) -> dict[str, Any]:
         "job": {
             "source_key": job.source_key, "native_id": job.native_id, "title": job.title, "url": job.url,
             "company": job.company, "locations": job.locations, "posted_at": iso(job.posted_at),
-            "posted_precision": job.posted_precision, "description": (job.description or "")[:DESCRIPTION_CHARS],
+            "posted_precision": job.posted_precision, "description": _shorten(job.description or ""),
             "source_type": job.source_type, "kind": job.kind,
         },
     }

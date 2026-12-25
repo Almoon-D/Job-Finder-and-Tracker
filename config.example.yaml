@@ -32,6 +32,13 @@ experience:
   max_years: 8
   hard: false
 
+# Optional: graduate / talent programmes. Do not list these words in exclude_title_any above.
+# They stay open for months, so they get a longer window than the group's max_age_days, and the AI
+# receives their entry rules (graduation dates, experience caps).
+# programs:
+#   title_any: [graduate*, trainee*, talent program*]
+#   max_age_days: 45
+
 # Countries (ISO code or name) and/or cities. Add as many as you like.
 locations:
   - {country: DE}

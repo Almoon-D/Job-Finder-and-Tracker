@@ -14,7 +14,7 @@ from ..models import Job, SourceResult, Verdict, normalize_text
 from ..sources.base import Adapter, FetchContext, SkipSource, build_adapter
 from ..sources.http import Http
 from ..state import State, parse_iso
-from . import queue
+from . import queue, rules
 from .llm import LLMMatcher, criteria_hash
 from .location import LocationMatcher
 from .rules import excluded, experience_out_of_range, extract_experience, family_by_keywords
@@ -150,14 +150,17 @@ class Runner:
                 if self.state.notified_in(job, name):
                     out.reject("already_notified")
                     continue
-                if job.posted_at is None and job.kind == "job":
+                # Programmes stay open for months: a longer window, and no baseline.
+                program = job.kind == "job" and rules.is_program(job, self.config)
+                if job.posted_at is None and job.kind == "job" and not program:
                     # Undated jobs present when a source is first added are the baseline, never "new".
                     if first_run:
                         self.state.mark_baseline(job)
                     if self.state.is_baseline(job):
                         out.reject("baseline")
                         continue
-                if not self._fresh(job, group.max_age_days):
+                max_age = max(group.max_age_days, self.config.programs.max_age_days) if program else group.max_age_days
+                if not self._fresh(job, max_age):
                     out.reject("too_old")
                     continue
                 candidates.append((job, source, adapter))  # type: ignore[arg-type]
@@ -187,7 +190,9 @@ class Runner:
         # Full descriptions only for the survivors (and only those not already scored).
         to_enrich = [
             (j, a) for j, s, a in stage2
-            if s.fetch_details and not j.description and j.kind == "job"
+            if s.fetch_details and j.kind == "job"
+            # A listing may carry only a teaser: a programme needs the full text, where its entry rules are.
+            and (not j.description or rules.is_program(j, self.config))
             and self.state.cached_verdict(j, self.criteria) is None and not j.extra.get("multi_location")
             and a is not None
         ]
@@ -231,14 +236,16 @@ class Runner:
             if job.description and excluded(job, self.config, source):
                 out.reject("excluded")
                 continue
-            if self.config.experience.hard and experience_out_of_range(job, self.config):
+            if self.config.experience.hard and not rules.is_program(job, self.config) and experience_out_of_range(job, self.config):
                 out.reject("experience")
                 continue
             job.experience = extract_experience(job.description)[2]
             fam = family_by_keywords(job, self.config, source)
             job.family = fam
             require_kw = default_kw if source.require_keyword_match is None else source.require_keyword_match
-            if require_kw and not fam:
+            # A programme title rarely names a role family: the AI decides, unless the source is limited to some.
+            open_program = use_ai and source.role_families is None and rules.is_program(job, self.config)
+            if require_kw and not fam and not open_program:
                 out.reject("no_keyword")
                 continue
             if not use_ai:
