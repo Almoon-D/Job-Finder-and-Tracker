@@ -65,7 +65,7 @@ def seed(tmp_path) -> None:
     state.runs["sources"] = {"bank-one": {"fail_streak": 0, "counts": [5, 5]},
                              "bank-two": {"fail_streak": 3, "last_error": "HTTP 503"},
                              "board": {"fail_streak": 0, "counts": [5, 5]}}
-    state.save()
+    state.save(SUNDAY_18)
     stats = {"days": {
         "2026-09-25": {"groups": {"company_sites": {"runs": 2, "fetched": 300, "candidates": 20, "matches": 2,
                                                     "rejected": {"location": 200, "already_notified": 70,

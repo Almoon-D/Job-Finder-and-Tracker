@@ -13,7 +13,8 @@ from ..config.schema import Config, Group, Source
 from ..models import Job, SourceResult, Verdict, normalize_text
 from ..sources.base import Adapter, FetchContext, SkipSource, build_adapter
 from ..sources.http import Http
-from ..state import State
+from ..state import State, parse_iso
+from . import queue
 from .llm import LLMMatcher, criteria_hash
 from .location import LocationMatcher
 from .rules import excluded, experience_out_of_range, extract_experience, family_by_keywords
@@ -35,6 +36,7 @@ class GroupOutcome:
     scored_by_ai: int = 0
     rejected: dict[str, int] = field(default_factory=dict)
     also_elsewhere: int = 0  # matches already notified in another group (not repeated)
+    held: dict[str, dict] = field(default_factory=dict)  # jobs waiting for an AI score (see queue.py)
     # Jobs the AI scored well but a source's `role_families` refused (private: written to last_run.json only)
     blocked: list[dict] = field(default_factory=list)
     # Per source, counted once per run: {key: {"ok": bool, "jobs": n, "seconds": s, "matches": n}}
@@ -110,9 +112,10 @@ class Runner:
         return ok
 
     # ----------------------------------------------------------------- run
-    async def run_group(self, name: str, group: Group) -> GroupOutcome:
+    async def run_group(self, name: str, group: Group, fetch: bool = True) -> GroupOutcome:
+        """``fetch=False``: only go again over the jobs waiting for an AI score."""
         out = GroupOutcome(name, group)
-        sources = self.config.sources_for_group(name)
+        sources = self.config.sources_for_group(name) if fetch else []
         results = await asyncio.gather(*(self.fetch_source(s, group.max_age_days) for s in sources))
 
         candidates: list[tuple[Job, Source, Adapter]] = []
@@ -162,6 +165,7 @@ class Runner:
 
         if self.bootstrap:
             return out
+        candidates += self._waiting(name, {j.key for j, _, _ in candidates})
 
         # Multi-location postings: get the real locations before filtering by place.
         multi = [(j, a) for j, s, a in candidates if j.extra.get("multi_location") and s.fetch_details]
@@ -185,6 +189,7 @@ class Runner:
             (j, a) for j, s, a in stage2
             if s.fetch_details and not j.description and j.kind == "job"
             and self.state.cached_verdict(j, self.criteria) is None and not j.extra.get("multi_location")
+            and a is not None
         ]
         await self._enrich(to_enrich[:MAX_ENRICH_PER_GROUP])
 
@@ -194,6 +199,21 @@ class Runner:
             stats = out.source_stats.setdefault(job.source_key, {"matches": 0})
             stats["matches"] = stats.get("matches", 0) + 1
         out.jobs.sort(key=lambda j: (-(j.score or 0), -(j.posted_at or j.first_seen or self.now).timestamp()))
+        return out
+
+    def _waiting(self, group: str, fetched: set[str]) -> list[tuple[Job, Source, Adapter | None]]:
+        """Jobs queued for an AI score that this run did not fetch again."""
+        sources = {s.key: s for s in self.config.sources if s.enabled}
+        out: list[tuple[Job, Source, Adapter | None]] = []
+        for key, item in self.state.pending.get(group, {}).items():
+            if key in fetched or queue.expired(item, self.now):
+                continue
+            job = queue.load(item["job"])
+            source = sources.get(job.source_key)
+            if source is None or self.state.notified_in(job, group):
+                continue
+            job.first_seen = parse_iso(self.state.seen.get(key, {}).get("first_seen") or item.get("since"))
+            out.append((job, source, None))
         return out
 
     async def _score(self, items: list[tuple[Job, Source, Adapter]], out: GroupOutcome) -> list[tuple[Job, Source]]:
@@ -237,17 +257,30 @@ class Runner:
             out.scored_by_ai += len(verdicts)
             for job, source in pending:
                 v = verdicts.get(job.key)
-                if v is None:  # AI unavailable: fall back to keywords
-                    if job.family:
+                if v is None:
+                    if self._unscored(job, out):
                         kept.append((job, source))
-                    else:  # not cached, so the next run retries it while it is still fresh
-                        out.reject("ai_unavailable")
                     continue
                 self.state.store_verdict(job, self.criteria, v)
                 self._apply(job, v)
                 if self._accept(job, source, out):
                     kept.append((job, source))
         return kept
+
+    def _unscored(self, job: Job, out: GroupOutcome) -> bool:
+        """The AI gave no score. True = send it now anyway (marked as unscored)."""
+        queued = self.state.pending.get(out.group, {}).get(job.key)
+        # Polling groups cannot wait: their alerts are only useful at once.
+        send = bool(job.family) and (bool(out.config.interval_minutes)
+                                     or bool(queued) and queue.overdue(queued, self.now))
+        if send:
+            job.unscored = True
+            return True
+        out.reject("ai_unavailable")  # not cached: asked again later
+        if (not out.config.interval_minutes and not (queued and queue.expired(queued, self.now))
+                and len(out.held) < queue.MAX_PER_GROUP):
+            out.held[job.key] = queue.entry(job, queued and queued["since"], self.now)
+        return False
 
     @staticmethod
     def _apply(job: Job, v: Verdict) -> None:

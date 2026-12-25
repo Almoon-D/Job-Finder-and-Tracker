@@ -6,9 +6,10 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-from . import log
+from . import health, log
 from .config.loader import ConfigError, load_config
 from .config.schema import Config, Group, Source
+from .matching import queue
 from .matching.pipeline import GroupOutcome, Runner
 from .notify.base import Notification
 from .notify.destinations import Destinations
@@ -104,6 +105,11 @@ async def run(
     due = due_groups(config, state, now, only=groups, force=force)
     if skip_polling:
         due = [d for d in due if not config.groups[d.name].interval_minutes]
+    if not dry_run and not bootstrap:  # jobs waiting for an AI score are retried between slots
+        scheduled = {d.name for d in due}
+        due += [DueGroup(name, None, "retry") for name, g in config.groups.items()
+                if name not in scheduled and (not groups or name in groups) and g.kind == "jobs"
+                and queue.retry_due(state, name, now)]
     due.sort(key=lambda d: config.groups[d.name].kind == "summary")  # summaries last: they count this run
     group_names = list(config.groups)
 
@@ -140,8 +146,12 @@ async def run(
                 if code == 0 and not dry_run:
                     _checkpoint(config, state, data_dir, now, push, tracker, d.name, reports)
                 continue
-            log.info(f"group #{idx}: {len(config.sources_for_group(d.name))} sources")
-            outcome = await runner.run_group(d.name, group)
+            retry = d.reason == "retry"
+            if retry:
+                log.info(f"group #{idx}: retrying {len(state.pending.get(d.name, {}))} job(s) without AI score")
+            else:
+                log.info(f"group #{idx}: {len(config.sources_for_group(d.name))} sources")
+            outcome = await runner.run_group(d.name, group, fetch=not retry)
             log.info(
                 f"group #{idx}: fetched {outcome.fetched}, candidates {outcome.candidates}, "
                 f"ai-scored {outcome.scored_by_ai}, matches {len(outcome.jobs)}, "
@@ -168,7 +178,10 @@ async def run(
             if bootstrap:
                 state.mark_group_run(d.name, now, d.slot)
                 continue
-            stats.add_group(d.name, run_report["groups"][d.name], outcome.source_stats)
+            report = run_report["groups"][d.name]
+            if retry:  # the same jobs every hour must not inflate the weekly counts of discards
+                report = {"matches": report["matches"], "ai_scored": report["ai_scored"]}
+            stats.add_group(d.name, report, outcome.source_stats)
             if dry_run:
                 if log.in_ci():
                     log.info("dry run in CI: matches are not printed (public logs)")
@@ -187,7 +200,10 @@ async def run(
                 format=group.format,
                 sources_ok=outcome.sources_ok,
                 sources_total=outcome.sources_total,
-                problems=[] if group.interval_minutes else _problems(config, state, config.sources_for_group(d.name)),
+                problems=[] if group.interval_minutes or retry
+                else _problems(config, state, config.sources_for_group(d.name)),
+                show_sources=not retry,
+                waiting=len(outcome.held),
                 max_items=group.max_items,
                 family_labels={f.name: f.label or f.name.replace("_", " ").capitalize() for f in config.role_families},
                 place_order=[tg.display for tg in runner.locations.targets],
@@ -195,11 +211,13 @@ async def run(
                 buttons=tracker is not None and group.format in ("per_job", "grouped"),
                 tracker_status=tracker.statuses() if tracker is not None else {},
             )
-            announced = not (n.empty and not group.notify_empty and not n.problems)
+            announced = not (n.empty and (retry or (not group.notify_empty and not n.problems)))
             if not announced:
                 delivered = True
             else:
-                attempted, succeeded = await send_all(config, http, n, destinations)
+                results: dict[str, str] = {}
+                attempted, succeeded = await send_all(config, http, n, destinations, results)
+                health.record_channels(state, results)
                 delivered = attempted == 0 or succeeded > 0
                 if attempted and not succeeded:
                     exit_code = 1
@@ -214,11 +232,17 @@ async def run(
                     state.mark_notified(job, d.name, now)
                     for dup in job.extra.get("duplicates", []):
                         state.mark_notified(dup, d.name, now, dup_of=job.key)
-                state.mark_group_run(d.name, now, d.slot)
+                state.set_pending(d.name, outcome.held)
+                if not retry:
+                    state.mark_group_run(d.name, now, d.slot)
                 if announced:
                     _checkpoint(config, state, data_dir, now, push, tracker, d.name)
             else:
+                state.set_pending(d.name, {**state.pending.get(d.name, {}), **outcome.held})
                 log.warn(f"group #{idx}: no channel delivered; will retry on the next run")
+        if not dry_run and not bootstrap:
+            health.record_ai(state, runner.llm)
+            await health.alert(config, http, state, now, destinations)
 
     if dry_run:
         return exit_code
@@ -282,7 +306,7 @@ def _persist(config: Config, state: State, data_dir: Path, now: datetime, report
     data_dir = Path(data_dir)
 
     def write() -> None:
-        state.save()
+        state.save(now)
         if tracker is not None:
             tracker.save(now)
         runs = data_dir / "runs"

@@ -9,6 +9,7 @@ Only public job data and the anonymous ``profile`` text are sent.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -123,7 +124,11 @@ def _to_verdict(r: dict[str, Any], families: set[str]) -> Verdict:
     )
 
 
-NO_RETRY = {500, 502, 503, 504}  # a 429 on a free tier usually means the quota is spent: move on
+NO_RETRY = {500, 502, 503, 504}  # the retry is another round over the providers, see complete_json
+TRANSIENT = {408, 500, 502, 503, 504, 529}  # overloaded or slow: worth asking again in a while
+# Bad key, unknown or retired model, quota spent (a 429 on a free tier): do not insist during this run.
+FATAL = {401, 403, 404, 410, 429}
+BROKEN_FOR_GOOD = FATAL - {429}  # these need a change by the owner
 
 
 class LLMMatcher:
@@ -133,7 +138,14 @@ class LLMMatcher:
         self.http = http
         self.calls = 0
         self.providers = [p for p in self.cfg.providers if os.environ.get(p.api_key_env)]
-        self._broken: set[str] = set()
+        self._dead: set[str] = set()  # fatal error: not asked again
+        self._benched: set[str] = set()  # kept failing: only asked when nobody else answers
+        self._gave_up = 0  # consecutive requests nobody answered
+        # For the health alarms (health.py)
+        self.asked = 0  # jobs sent to be scored
+        self.scored = 0
+        self.answered: set[str] = set()  # providers that answered at least once
+        self.unusable: dict[str, int] = {}  # provider -> HTTP status that only the owner can fix
         self._failures: dict[str, int] = {}  # consecutive failures per provider
         self._spent = 0.0  # seconds with at least one request in flight (concurrent requests count once)
         self._inflight = 0
@@ -161,11 +173,11 @@ class LLMMatcher:
         if not self._inflight:
             self._spent += time.monotonic() - self._busy_since
 
-    def _failed(self, provider: LLMProvider, fatal: bool) -> None:
-        """Count a failed request; a provider that keeps failing (503, bad JSON, timeouts) is dropped for this run."""
+    def _failed(self, provider: LLMProvider) -> None:
+        """Count a failed request; a provider that keeps failing (503, bad JSON, timeouts) is left aside."""
         self._failures[provider.name] = self._failures.get(provider.name, 0) + 1
-        if fatal or self._failures[provider.name] >= self.cfg.max_provider_failures:
-            self._broken.add(provider.name)
+        if self._failures[provider.name] >= self.cfg.max_provider_failures:
+            self._benched.add(provider.name)
 
     async def _call(self, provider: LLMProvider, system: str, user: str) -> str:
         body: dict[str, Any] = {
@@ -193,24 +205,55 @@ class LLMMatcher:
         return data["choices"][0]["message"]["content"] or ""
 
     async def complete_json(self, system: str, user: str, parse: Callable[[str], T]) -> T | None:
-        """Ask the providers in order until one answers something ``parse`` accepts. None = nobody did."""
-        for provider in self.providers:
-            if provider.name in self._broken or not self.budget_left:
-                continue
-            self._begin()
+        """Ask the providers in order until one answers something ``parse`` accepts. None = nobody did.
+
+        When they fail with a passing error (they are often overloaded at the same time), wait and go
+        round again.
+        """
+        transient: list[LLMProvider] = []
+        for attempt in range(self.cfg.retries + 1):
+            transient = []
+            for provider in self.providers:
+                skip = self._dead if attempt or self._gave_up else self._dead | self._benched
+                if provider.name in skip or not self.budget_left:
+                    continue
+                self._begin()
+                try:
+                    result = parse(await self._call(provider, system, user))
+                except (HttpError, ValueError, KeyError, IndexError, TypeError) as exc:
+                    status = exc.status if isinstance(exc, HttpError) else None
+                    why = f"HTTP {status}" if status else type(exc).__name__
+                    log.info(f"ai: provider {provider.name} failed ({why}); trying next")
+                    if isinstance(exc, ValidationError):
+                        continue  # the reply was JSON but the caller rejected its content: not the provider's fault
+                    if status in FATAL:
+                        self._dead.add(provider.name)
+                        if status in BROKEN_FOR_GOOD:
+                            self.unusable[provider.name] = status
+                    elif isinstance(exc, HttpError) and (status is None or status in TRANSIENT):
+                        transient.append(provider)
+                    else:
+                        self._failed(provider)
+                else:
+                    self._failures[provider.name] = 0
+                    self._benched.discard(provider.name)
+                    self.answered.add(provider.name)
+                    self._gave_up = 0
+                    for other in transient:
+                        self._failed(other)
+                    return result
+                finally:
+                    self._end()
+            if not transient or attempt == self.cfg.retries or not self.budget_left:
+                break
+            self._begin()  # waiting counts against the run's AI time
             try:
-                result = parse(await self._call(provider, system, user))
-                self._failures[provider.name] = 0
-                return result
-            except (HttpError, ValueError, KeyError, IndexError, TypeError) as exc:
-                why = f"HTTP {exc.status}" if isinstance(exc, HttpError) and exc.status else type(exc).__name__
-                log.info(f"ai: provider {provider.name} failed ({why}); trying next")
-                if isinstance(exc, ValidationError):
-                    continue  # the reply was JSON but the caller rejected its content: not the provider's fault
-                # Bad key, unknown model or quota spent: do not insist during this run.
-                self._failed(provider, fatal=isinstance(exc, HttpError) and exc.status in (401, 403, 404, 429))
+                await asyncio.sleep(self.cfg.retry_wait_seconds * 3 ** attempt)
             finally:
                 self._end()
+        for provider in transient:
+            self._failed(provider)
+        self._gave_up += 1
         return None
 
     async def score(self, jobs: list[Job]) -> dict[str, Verdict]:
@@ -219,9 +262,11 @@ class LLMMatcher:
         families = {f.name for f in self.config.role_families}
         size = self.cfg.batch_size
         system = _system_prompt(self.config)
+        self.asked += len(jobs) if self.providers else 0
         for start in range(0, len(jobs), size):
-            if not self.budget_left or (self.providers and all(p.name in self._broken for p in self.providers)):
-                log.info("ai: budget exhausted or no provider left, remaining jobs use keyword rules")
+            if (not self.budget_left or self._gave_up >= self.cfg.max_provider_failures
+                    or (self.providers and all(p.name in self._dead for p in self.providers))):
+                log.info("ai: budget exhausted or no provider left, remaining jobs are not scored")
                 break
             batch = jobs[start:start + size]
             payload = [_job_payload(i, j, self.cfg.description_chars) for i, j in enumerate(batch)]
@@ -234,6 +279,7 @@ class LLMMatcher:
                     continue
                 if 0 <= idx < len(batch):
                     out[batch[idx].key] = _to_verdict(r, families)
+        self.scored += len(out)
         return out
 
     async def check(self) -> list[tuple[LLMProvider, str, float]]:

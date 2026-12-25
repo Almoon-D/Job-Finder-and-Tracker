@@ -388,7 +388,8 @@ async def test_failing_source_streak_persists_in_polling_runs(tmp_path):
     for i in range(3):
         await run(None, tmp_path, groups=["favorites"], now=NOW + timedelta(minutes=10 * i))
     assert State(tmp_path).runs["sources"]["secret-corp"]["fail_streak"] == 3
-    assert telegram_texts() == []  # polling groups never send health-only messages
+    texts = telegram_texts()  # no empty digests; one alarm for the broken favourite, not one per poll
+    assert len(texts) == 1 and "La fuente favorita Secret Corp falla" in texts[0]
 
 
 @respx.mock
@@ -406,5 +407,6 @@ async def test_ai_outage_is_reported_as_its_own_reason(tmp_path, monkeypatch):
     write_config(tmp_path, jobs=jobs, llm=llm)
     await run(None, tmp_path, groups=["company_sites"], now=NOW)
     rejected = json.loads((tmp_path / "runs" / "last_run.json").read_text())["groups"]["company_sites"]["rejected"]
-    assert rejected.get("ai_unavailable") == 1 and "no_keyword" not in rejected
+    assert rejected.get("ai_unavailable") == 2 and "no_keyword" not in rejected
+    assert set(State(tmp_path).pending["company_sites"]) == {"secret-corp:1", "secret-corp:9"}
     assert "verdict" not in State(tmp_path).seen["secret-corp:9"]  # not cached: the next run tries again
