@@ -62,7 +62,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("test-source", help="fetch one source (by name, id or URL) and print what it finds")
     _common(p)
-    p.add_argument("source", help="source name, id or number (#7) from the config, or a careers URL")
+    p.add_argument("source", help="source name, id or number(s) (#7 or 7,12-15) from the config, or a careers URL")
     p.add_argument("--type", help="adapter type when testing a URL that cannot be auto-detected")
     p.add_argument("--no-location-filter", action="store_true")
     p.add_argument("--details", action="store_true", help="also fetch descriptions for the first jobs")
@@ -111,9 +111,9 @@ def main(argv: list[str] | None = None) -> int:
 
             return asyncio.run(test_ai(args.config, data_dir))
         if args.cmd == "test-source":
-            from .tools import test_source
+            from .tools import test_sources
 
-            return asyncio.run(test_source(args, data_dir))
+            return asyncio.run(test_sources(args, data_dir))
         if args.cmd == "detect":
             from . import sources  # noqa: F401  (registers adapters)
             from .sources.detect import detect_url

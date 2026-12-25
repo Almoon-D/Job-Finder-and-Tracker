@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from .config.schema import Config, Source
 from .matching.llm import LLMMatcher
 from .matching.location import LocationMatcher
 from .sources.base import FetchContext, SkipSource, build_adapter
-from .sources.http import Http
+from .sources.http import Http, HttpError
 from .state import State, now_utc
 
 
@@ -31,6 +32,39 @@ def _find_source(config: Config | None, ref: str, type_: str | None) -> tuple[Co
     group = next(iter(base.groups))
     src = Source(name="test", group=group, url=ref, type=type_)
     return base, src
+
+
+_NUMBERS = re.compile(r"#?\d+(-#?\d+)?(\s*,\s*#?\d+(-#?\d+)?)*")
+
+
+def source_numbers(ref: str) -> list[int]:
+    """'7,12-15' -> [7, 12, 13, 14, 15]; [] when ``ref`` is a name, an id or a URL."""
+    if not _NUMBERS.fullmatch(ref.strip()):
+        return []
+    out: list[int] = []
+    for part in ref.replace("#", "").split(","):
+        first, _, last = part.strip().partition("-")
+        out += range(int(first), int(last or first) + 1)
+    return list(dict.fromkeys(out))
+
+
+async def test_sources(args: argparse.Namespace, data_dir: Path) -> int:
+    """Test one source or, by number, several ('7,12-15'). One that fails does not stop the rest."""
+    numbers = source_numbers(args.source)
+    if len(numbers) < 2:
+        return await test_source(args, data_dir)
+    failed = 0
+    for n in numbers:
+        print(f"source #{n}")
+        try:
+            await test_source(argparse.Namespace(**{**vars(args), "source": str(n)}), data_dir)
+        except (Exception, SystemExit) as exc:
+            failed += 1
+            # The message of an error may quote the URL, and CI logs are public.
+            print(f"failed: {type(exc).__name__}" + ("" if log.in_ci() else f": {exc}")
+                  + (f" (HTTP {exc.status})" if isinstance(exc, HttpError) and exc.status else ""))
+    print(f"{len(numbers) - failed} of {len(numbers)} sources answered")
+    return 1 if failed else 0
 
 
 async def test_source(args: argparse.Namespace, data_dir: Path) -> int:
