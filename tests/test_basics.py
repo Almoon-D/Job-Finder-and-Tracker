@@ -228,6 +228,46 @@ def test_city_without_country_matches_locations_that_name_a_country():
     assert not m.matches(["Zurich, Switzerland"])[0]
 
 
+@pytest.mark.parametrize(
+    "loc,expected",
+    [
+        ("Jalisco, Guadalajara, 44670", None),
+        ("Nuevo León, Monterrey, 64000", None),
+        ("Monterrey, Nuevo León", None),
+        ("Guanajuato, León, 37130", None),
+        ("Veracruz, Córdoba, 94500", None),
+        ("Yucatán, Mérida, 97000", None),
+        ("Tabasco, Centro, 86000", None),
+        ("Monterrey, Guadalajara", None),            # the other city gives the country away
+        ("GUADALAJARA, Jalisco, MX y 2 más…", None),
+        ("725 Ponce de Leon Ave NE, Atlanta", None),
+        ("Geneva, Illinois", None),
+        ("Ciudad de Mexico, Cuauhtémoc, 06600", "CDMX"),
+        ("León", "España"),                          # nothing says otherwise
+        ("Guadalajara", "España"),
+        ("28050, MADRID, Madrid", "España"),
+        ("Madrid, Calle Hidalgo 3", "España"),
+        ("Madrid, Bogotá", "España"),
+        ("Barcelona, Lisbon", "España"),
+        ("Mérida, Badajoz", "España"),
+        ("New York, London, Geneva", "Geneva"),
+        ("Zürich / Bleicherweg 21", "Zurich"),
+        ("Zurich, CH", "Zurich"),
+        ("Switzerland - Zürich", "Zurich"),
+        ("Dubai, AE", "UAE"),
+        ("Dubai (DIFC)", "UAE"),
+        ("Pune - Business Bay", None),
+        ("Abu Dhabi", "UAE"),
+        ("Dubái, Emiratos Árabes Unidos", "UAE"),
+    ],
+)
+def test_namesake_cities_and_places(loc, expected):
+    m = LocationMatcher([LocationSpec(country="ES", label="España"), LocationSpec(city="Geneva", country="CH"),
+                         LocationSpec(city="Zurich", country="CH"), LocationSpec(country="AE", label="UAE"),
+                         LocationSpec(city="Mexico City", country="MX", label="CDMX", aliases=["Ciudad de México"])])
+    assert m.target_label([loc]) == expected
+
+
 @pytest.mark.parametrize("reply", ["null", "42", '"ok"', "true"])
 def test_ai_reply_that_is_not_an_object_is_a_bad_reply_not_a_crash(reply):
     from jobfinder.matching.llm import parse_results

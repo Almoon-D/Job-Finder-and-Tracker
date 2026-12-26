@@ -102,6 +102,20 @@ async def test_workday_country_facet_reaches_configured_cities(tmp_path):
 
 
 @respx.mock
+async def test_workday_details_give_the_country_of_the_main_location(tmp_path):
+    ctx = ctx_for(tmp_path, url="https://bank.wd3.myworkdayjobs.com/Careers")
+    adapter = build_adapter(ctx)
+    respx.get("https://bank.wd3.myworkdayjobs.com/wday/cxs/bank/Careers/job/1").mock(return_value=httpx.Response(
+        200, json={"jobPostingInfo": {"location": "Guadalajara", "additionalLocations": ["Madrid"],
+                                      "country": {"descriptor": "Mexico"}}}))
+    job = adapter.job("1", "Banker", "https://x.test/1", locations=["Guadalajara"])
+    job.extra["path"] = "/job/1"
+    await adapter.enrich(job)
+    assert job.locations == ["Guadalajara, Mexico", "Madrid"] and job.extra["country"] == "Mexico"
+    await ctx.http.aclose()
+
+
+@respx.mock
 async def test_oracle(tmp_path):
     respx.get(url__regex=r"https://acme\.fa\.oraclecloud\.com/hcmRestApi/.*").mock(
         return_value=httpx.Response(200, text=fixture_text("oracle.json")))

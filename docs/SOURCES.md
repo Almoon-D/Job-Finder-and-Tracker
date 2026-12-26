@@ -14,6 +14,7 @@ parameters.
   role_families: [product]      # only these families for this source
   exclude_title_any: [retail]   # extra exclusions for this source
   skip_location_filter: false
+  location_country: MX          # country of locations that name none ('Guadalajara' on a Mexican site)
   use_coverage_search: true     # run coverage.search_terms globally on this source
   fetch_details: true           # download full descriptions for candidates
   max_pages: 10

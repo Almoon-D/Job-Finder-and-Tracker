@@ -183,6 +183,11 @@ class Source(BaseModel):
     include_title_any: list[str] = Field(default_factory=list)
     exclude_title_any: list[str] = Field(default_factory=list)
     skip_location_filter: bool = False
+    location_country: str | None = Field(
+        None,
+        description="Country of the source's jobs whose location names none (a Mexican site that just says "
+        "'Guadalajara'), as a name or ISO code.",
+    )
     use_coverage_search: bool = True
     max_pages: int = Field(10, ge=1)
     fetch_details: bool = True
