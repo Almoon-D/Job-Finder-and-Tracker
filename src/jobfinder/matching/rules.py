@@ -56,6 +56,42 @@ def family_by_keywords(job: Job, config: Config, source: Source) -> str | None:
     return None
 
 
+def is_program(job: Job, config: Config) -> bool:
+    """Whether the title is a graduate / analyst / talent programme (``programs.title_any``)."""
+    return bool(config.programs.title_any) and find_keyword(job.title, config.programs.title_any) is not None
+
+
+_ELIGIBILITY = re.compile(
+    r"graduat(?:ed|ing|ion|e (?:in|from|between|by|before|after))|final[- ]year|penultimate|currently (?:enrolled|studying)"
+    r"|years?.{0,25}experience|experience.{0,25}(?:years?|months?)|months?.{0,30}experience"
+    r"|complet\w+ (?:your|their) (?:stud|degree)|recien (?:graduad|titulad)|reci[eé]n (?:graduad|titulad)"
+    r"|[uú]ltimo (?:curso|a[nñ]o)|titulad[oa]s? (?:en|entre|desde)|graduad[oa]s? (?:en|entre|desde)"
+    r"|(?:a[nñ]os?|meses) de experiencia|dipl[oô]m[eé]s? (?:en|entre|depuis)|derni[eè]re ann[eé]e"
+    r"|ans? d['’]exp[eé]rience|mois d['’]exp[eé]rience",
+    re.I,
+)
+
+
+def eligibility_text(description: str, limit: int = 600) -> str:
+    """The sentences of a posting that say who may apply (graduation dates, experience caps)."""
+    out: list[str] = []
+    size = 0
+    for sentence in re.split(r"(?<=[.;!?])\s+|\s*[\n•·]\s*", description or ""):
+        sentence = " ".join(sentence.split())
+        if not sentence or sentence in out:
+            continue
+        m = _ELIGIBILITY.search(sentence)
+        if not m:
+            continue
+        if len(sentence) > 260:  # a list without punctuation: keep what surrounds the match
+            sentence = sentence[max(0, m.start() - 100):m.end() + 160]
+        if size + len(sentence) > limit:
+            break
+        out.append(sentence)
+        size += len(sentence)
+    return " | ".join(out)
+
+
 _RANGE = re.compile(
     r"(\d{1,2})\s*(?:-|–|to|a|à|y|and)\s*(\d{1,2})\s*\+?\s*(?:years|year|yrs|años|anos|ans|jahre)", re.I
 )

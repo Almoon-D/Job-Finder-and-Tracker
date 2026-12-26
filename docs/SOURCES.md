@@ -14,6 +14,7 @@ parameters.
   role_families: [product]      # only these families for this source
   exclude_title_any: [retail]   # extra exclusions for this source
   skip_location_filter: false
+  location_country: MX          # country of locations that name none ('Guadalajara' on a Mexican site)
   use_coverage_search: true     # run coverage.search_terms globally on this source
   fetch_details: true           # download full descriptions for candidates
   max_pages: 10
@@ -37,6 +38,24 @@ than one family, list them all.
 `use_ai: false` keeps a source out of the AI matcher: its jobs pass only if a role-family keyword
 is in the title (restrict `role_families` to unambiguous families to avoid noise). Use it for
 sites whose `robots.txt` opts out of AI use (`Content-Signal: ai-input=no`), or to save quota.
+
+### Graduate and talent programmes
+
+Programmes break two assumptions of the normal filters: they stay open for months, and they ask for less
+experience than you may have. List their title words once, at the top level of `config.yaml`:
+
+```yaml
+programs:
+  title_any: [graduate*, trainee*, talent program*]   # * = prefix
+  max_age_days: 45                                    # used instead of the group's window, if longer
+```
+
+A matching job is notified even if it was already listed when its source was added, is never dropped by
+`experience.hard`, reaches the AI without a role-family keyword (except at sources with `role_families`), and
+is sent with the sentences that state who may apply. `exclude_title_any`
+still wins, so remove `graduate`, `trainee` or years such as `2027` from it. Say in `llm.extra_instructions`
+how to score programmes whose rules you do not meet. Many companies publish programmes on a separate
+student portal: add it as its own source.
 
 Sources whose optional credentials are missing (`infojobs`, `adzuna`, `email_alerts`) are
 **skipped**: the log says `source #n: skipped (no credentials: set …)`, they do not count as
@@ -273,6 +292,10 @@ Jobs can index them:
   sitemap_pattern: "job"                            # optional: which child sitemaps to follow
   max_urls: 60
 ```
+
+When job pages are rendered with JavaScript they carry no JSON-LD. If the URLs contain the title, add
+`title_regex: "/jobs/([^/]+)_\\d+$"` (group 1 is the title slug) and `default_location: Spain`: titles come
+from the sitemap alone, dated by `lastmod`, and no job page is fetched.
 
 `jsonld_pages` reads JobPosting objects directly from one or more listing pages (`urls:`).
 

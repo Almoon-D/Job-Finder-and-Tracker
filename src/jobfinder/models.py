@@ -19,7 +19,7 @@ def normalize_text(value: str | None) -> str:
     value = unicodedata.normalize("NFKD", value)
     value = "".join(c for c in value if not unicodedata.combining(c))
     value = value.lower()
-    value = re.sub(r"[^\w]+", " ", value)
+    value = re.sub(r"[\W_]+", " ", value)
     return re.sub(r"\s+", " ", value).strip()
 
 

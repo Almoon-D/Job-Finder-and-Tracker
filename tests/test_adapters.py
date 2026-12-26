@@ -102,6 +102,20 @@ async def test_workday_country_facet_reaches_configured_cities(tmp_path):
 
 
 @respx.mock
+async def test_workday_details_give_the_country_of_the_main_location(tmp_path):
+    ctx = ctx_for(tmp_path, url="https://bank.wd3.myworkdayjobs.com/Careers")
+    adapter = build_adapter(ctx)
+    respx.get("https://bank.wd3.myworkdayjobs.com/wday/cxs/bank/Careers/job/1").mock(return_value=httpx.Response(
+        200, json={"jobPostingInfo": {"location": "Guadalajara", "additionalLocations": ["Madrid"],
+                                      "country": {"descriptor": "Mexico"}}}))
+    job = adapter.job("1", "Banker", "https://x.test/1", locations=["Guadalajara"])
+    job.extra["path"] = "/job/1"
+    await adapter.enrich(job)
+    assert job.locations == ["Guadalajara, Mexico", "Madrid"] and job.extra["country"] == "Mexico"
+    await ctx.http.aclose()
+
+
+@respx.mock
 async def test_oracle(tmp_path):
     respx.get(url__regex=r"https://acme\.fa\.oraclecloud\.com/hcmRestApi/.*").mock(
         return_value=httpx.Response(200, text=fixture_text("oracle.json")))
@@ -398,3 +412,19 @@ async def test_jsonld_sitemap_skips_a_failing_page(tmp_path):
         await build_adapter(ctx).fetch()
     assert broken.called
     await ctx.http.aclose()
+
+
+@respx.mock
+async def test_jsonld_sitemap_reads_titles_from_the_urls_without_fetching_pages(tmp_path):
+    sitemap = """<urlset>
+      <url><loc>https://recruiter.example.test/jobs/banquero-a-privado-a-gand%C3%ADa_101</loc>
+           <lastmod>2026-09-26T15:16+00:00</lastmod></url>
+      <url><loc>https://recruiter.example.test/jobs/old-job_100</loc><lastmod>2026-01-01</lastmod></url>
+    </urlset>"""
+    respx.get("https://recruiter.example.test/sitemap.xml").mock(return_value=httpx.Response(200, text=sitemap))
+    ctx = ctx_for(tmp_path, type="jsonld_sitemap", url="https://recruiter.example.test/sitemap.xml",
+                  title_regex=r"/jobs/([^/]+)_\d+$", default_location="Spain")
+    async with ctx.http:
+        jobs = await build_adapter(ctx).fetch()
+    assert [(j.title, j.locations, j.posted_at.date().isoformat()) for j in jobs] == [
+        ("Banquero a privado a gandía", ["Spain"], "2026-09-26")]

@@ -14,9 +14,9 @@ from ..models import Job, SourceResult, Verdict, normalize_text
 from ..sources.base import Adapter, FetchContext, SkipSource, build_adapter
 from ..sources.http import Http
 from ..state import State, parse_iso
-from . import queue
+from . import queue, rules
 from .llm import LLMMatcher, criteria_hash
-from .location import LocationMatcher
+from .location import LocationMatcher, country_name, resolve_country, with_country
 from .rules import excluded, experience_out_of_range, extract_experience, family_by_keywords
 
 MAX_ENRICH_PER_GROUP = 60
@@ -111,6 +111,20 @@ class Runner:
         job.extra["target"] = self.locations.target_label(job.locations)  # locations may come from enrich()
         return ok
 
+    def _in_wrong_country(self, job: Job, listed: list[str]) -> bool:
+        """After reading the details: the country they give puts the job outside the configured places.
+
+        The listed location is tried too, because the details may word the same place differently.
+        """
+        country = job.extra.get("country")
+        if not country or job.coverage_match or not listed:
+            return False
+        places = [*job.locations, *(with_country(loc, country) for loc in listed)]
+        if not self.locations.matches(places, f"{job.title} {job.description}")[0]:
+            return True
+        job.extra["target"] = self.locations.target_label(places)
+        return False
+
     # ----------------------------------------------------------------- run
     async def run_group(self, name: str, group: Group, fetch: bool = True) -> GroupOutcome:
         """``fetch=False``: only go again over the jobs waiting for an AI score."""
@@ -138,10 +152,13 @@ class Runner:
             out.fetched += len(result.jobs)
             log.info(f"  {label} ({result.source_type}): {len(result.jobs)} jobs in {result.duration:.1f}s")
             first_run = not self.state.is_bootstrapped(source.key)
+            iso2 = resolve_country(source.location_country)
+            default_country = country_name(iso2) if iso2 else None
             for shared in result.jobs:
                 # Fetch results are cached across groups: work on a per-group copy.
                 job = dataclasses.replace(shared, extra={k: v for k, v in shared.extra.items() if k != "duplicates"},
-                                          also_on=[])
+                                          also_on=[],
+                                          locations=[with_country(loc, default_country) for loc in shared.locations])
                 job.extra["target"] = self.locations.target_label(job.locations)
                 self.state.observe(job, self.now, job.extra["target"])
                 if self.bootstrap:
@@ -150,14 +167,17 @@ class Runner:
                 if self.state.notified_in(job, name):
                     out.reject("already_notified")
                     continue
-                if job.posted_at is None and job.kind == "job":
+                # Programmes stay open for months: a longer window, and no baseline.
+                program = job.kind == "job" and rules.is_program(job, self.config)
+                if job.posted_at is None and job.kind == "job" and not program:
                     # Undated jobs present when a source is first added are the baseline, never "new".
                     if first_run:
                         self.state.mark_baseline(job)
                     if self.state.is_baseline(job):
                         out.reject("baseline")
                         continue
-                if not self._fresh(job, group.max_age_days):
+                max_age = max(group.max_age_days, self.config.programs.max_age_days) if program else group.max_age_days
+                if not self._fresh(job, max_age):
                     out.reject("too_old")
                     continue
                 candidates.append((job, source, adapter))  # type: ignore[arg-type]
@@ -187,11 +207,18 @@ class Runner:
         # Full descriptions only for the survivors (and only those not already scored).
         to_enrich = [
             (j, a) for j, s, a in stage2
-            if s.fetch_details and not j.description and j.kind == "job"
+            if s.fetch_details and j.kind == "job"
+            # A listing may carry only a teaser: a programme needs the full text, where its entry rules are.
+            and (not j.description or rules.is_program(j, self.config))
             and self.state.cached_verdict(j, self.criteria) is None and not j.extra.get("multi_location")
             and a is not None
         ]
+        listed = {id(j): list(j.locations) for j, _ in to_enrich}
         await self._enrich(to_enrich[:MAX_ENRICH_PER_GROUP])
+        wrong = {id(j) for j, s, _ in stage2 if not s.skip_location_filter and id(j) in listed and self._in_wrong_country(j, listed[id(j)])}
+        for _ in wrong:
+            out.reject("location")
+        stage2 = [it for it in stage2 if id(it[0]) not in wrong]
 
         matched = await self._score(stage2, out)
         out.jobs = self._dedupe(matched, name, out)
@@ -231,14 +258,16 @@ class Runner:
             if job.description and excluded(job, self.config, source):
                 out.reject("excluded")
                 continue
-            if self.config.experience.hard and experience_out_of_range(job, self.config):
+            if self.config.experience.hard and not rules.is_program(job, self.config) and experience_out_of_range(job, self.config):
                 out.reject("experience")
                 continue
             job.experience = extract_experience(job.description)[2]
             fam = family_by_keywords(job, self.config, source)
             job.family = fam
             require_kw = default_kw if source.require_keyword_match is None else source.require_keyword_match
-            if require_kw and not fam:
+            # A programme title rarely names a role family: the AI decides, unless the source is limited to some.
+            open_program = use_ai and source.role_families is None and rules.is_program(job, self.config)
+            if require_kw and not fam and not open_program:
                 out.reject("no_keyword")
                 continue
             if not use_ai:
