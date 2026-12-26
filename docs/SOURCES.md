@@ -274,6 +274,10 @@ Jobs can index them:
   max_urls: 60
 ```
 
+When job pages are rendered with JavaScript they carry no JSON-LD. If the URLs contain the title, add
+`title_regex: "/jobs/([^/]+)_\\d+$"` (group 1 is the title slug) and `default_location: Spain`: titles come
+from the sitemap alone, dated by `lastmod`, and no job page is fetched.
+
 `jsonld_pages` reads JobPosting objects directly from one or more listing pages (`urls:`).
 
 Sitemaps whose values are wrapped in `<![CDATA[…]]>` are read, job pages are fetched concurrently
