@@ -460,6 +460,7 @@ notify:
 
 - **Los lugares** son los de `locations`: el `label` si lo tiene, si no la ciudad, si no el país
   (en inglés, p. ej. `Germany`). Un lugar que no esté en `locations` da error al validar.
+  Con `group: Suiza` en varias ciudades, los resúmenes las juntan bajo ese encabezado.
   No crees un chat por cada lugar: con 3 a 6 que sigas de verdad basta, y el resto va a Otros.
 - **Todo opcional.** Un nombre sin poner significa «el chat de siempre»: `DISCORD_CHANNEL_ID`
   en Discord y el tema General en Telegram. Sin `summary` no hay índice, y sin `other` lo

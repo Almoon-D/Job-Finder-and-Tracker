@@ -48,7 +48,7 @@ class Notification:
     max_items: int = 50
     test: bool = False
     family_labels: dict[str, str] = field(default_factory=dict)  # family name -> display name, in config order
-    place_order: list[str] = field(default_factory=list)  # location display names, in config order
+    place_groups: dict[str, str] = field(default_factory=dict)  # location display name -> heading, in config order
     also_elsewhere: int = 0  # matches not repeated because another group already sent them
     buttons: bool = False  # tracker buttons (Telegram) / reactions (Discord bot) on per-job and grouped alerts
     tracker_status: dict[str, str] = field(default_factory=dict)  # job id -> current tracker status
@@ -127,13 +127,16 @@ class Notification:
         buckets: dict[tuple[str, str], list[Job]] = {}
         for job in self.shown:
             fam = job.family if job.family in self.family_labels else ""
-            place = job.extra.get("target") or (t(self.lang, "coverage_place") if job.coverage_match else "")
+            target = job.extra.get("target")
+            place = self.place_groups.get(target, target) if target else (t(self.lang, "coverage_place") if job.coverage_match else "")
             buckets.setdefault((fam, place), []).append(job)
+
+        places = list(dict.fromkeys(self.place_groups.values()))
 
         def order(key: tuple[str, str]) -> tuple[int, int, str]:
             fam, place = key
             fi = families.index(fam) if fam in families else len(families)
-            pi = self.place_order.index(place) if place in self.place_order else len(self.place_order) + (not place)
+            pi = places.index(place) if place in places else len(places) + (not place)
             return fi, pi, place
 
         out = []

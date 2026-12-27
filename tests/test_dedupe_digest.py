@@ -142,7 +142,13 @@ def _jobs(n: int, family: str = "banca_privada", target: str = "España") -> lis
 
 def _grouped(jobs: list[Job]) -> Notification:
     return Notification("boards", "Portales", jobs, "es", TZ, NOW, format="grouped", max_items=len(jobs),
-                        family_labels={"banca_privada": "Banca privada"}, place_order=["España", "Geneva"])
+                        family_labels={"banca_privada": "Banca privada"}, place_groups={"España": "España", "Geneva": "Geneva"})
+
+
+def test_places_of_one_country_share_a_heading():
+    n = _grouped(_jobs(1, target="Zurich") + _jobs(2, target="Geneva") + _jobs(1))
+    n.place_groups = {"España": "España", "Geneva": "Suiza", "Zurich": "Suiza"}
+    assert [title for title, _ in n.sections()] == ["Banca privada · España (1)", "Banca privada · Suiza (3)"]
 
 
 @respx.mock
