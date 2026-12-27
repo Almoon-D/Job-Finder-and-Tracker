@@ -213,6 +213,8 @@ class Runner:
             and self.state.cached_verdict(j, self.criteria) is None and not j.extra.get("multi_location")
             and a is not None
         ]
+        # Programmes first: without their entry rules the AI recommends some the candidate cannot apply to.
+        to_enrich.sort(key=lambda it: not rules.is_program(it[0], self.config))
         listed = {id(j): list(j.locations) for j, _ in to_enrich}
         await self._enrich(to_enrich[:MAX_ENRICH_PER_GROUP])
         wrong = {id(j) for j, s, _ in stage2 if not s.skip_location_filter and id(j) in listed and self._in_wrong_country(j, listed[id(j)])}

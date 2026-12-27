@@ -72,23 +72,32 @@ _ELIGIBILITY = re.compile(
 )
 
 
-def eligibility_text(description: str, limit: int = 600) -> str:
-    """The sentences of a posting that say who may apply (graduation dates, experience caps)."""
+def eligibility_text(description: str, limit: int = 900) -> str:
+    """The parts of a posting that say who may apply (graduation dates, experience caps).
+
+    Descriptions arrive with their lists flattened, so one "sentence" can hold every requirement: long ones
+    are cut to the words around each match, not only around the first.
+    """
     out: list[str] = []
     size = 0
     for sentence in re.split(r"(?<=[.;!?])\s+|\s*[\n•·]\s*", description or ""):
         sentence = " ".join(sentence.split())
-        if not sentence or sentence in out:
-            continue
-        m = _ELIGIBILITY.search(sentence)
-        if not m:
-            continue
-        if len(sentence) > 260:  # a list without punctuation: keep what surrounds the match
-            sentence = sentence[max(0, m.start() - 100):m.end() + 160]
-        if size + len(sentence) > limit:
+        spans: list[list[int]] = []
+        for m in _ELIGIBILITY.finditer(sentence):
+            start, end = max(0, m.start() - 90), min(len(sentence), m.end() + 90)
+            if spans and start <= spans[-1][1]:
+                spans[-1][1] = end
+            else:
+                spans.append([start, end])
+        if spans and len(sentence) <= 260:
+            spans = [[0, len(sentence)]]
+        for start, end in spans:
+            part = sentence[start:end].strip()[: limit - size]
+            if part and part not in out:
+                out.append(part)
+                size += len(part)
+        if size >= limit:
             break
-        out.append(sentence)
-        size += len(sentence)
     return " | ".join(out)
 
 

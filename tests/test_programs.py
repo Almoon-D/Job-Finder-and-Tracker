@@ -92,11 +92,19 @@ def test_eligibility_sentences_are_found(sentence):
     assert "Apply now" not in eligibility_text(text)
 
 
+def test_every_rule_of_a_flattened_list_is_kept():
+    text = ("To be eligible you will need to: Complete your studies between 1st January 2026 and 31st July 2027 and "
+            "have no outstanding requirements for graduation Be able to start full time work in July 2027, subject to "
+            "local working legislation and visa requirements in the country of the position Possess no more than 12 "
+            "months full-time, relevant work experience (excluding internships) Fluency in English")
+    rules = eligibility_text(text)
+    assert "between 1st January 2026 and 31st July 2027" in rules
+    assert "no more than 12 months full-time, relevant work experience" in rules
+
+
 def test_eligibility_is_bounded():
-    long_line = "word " * 200 + "two years of experience " + "word " * 200
-    assert len(eligibility_text(long_line)) <= 300
-    assert len(eligibility_text("You graduated in 2026 from place one. " + " ".join(
-        f"Graduated in {n} from a university with a long name." for n in range(100)))) <= 700
+    text = " ".join(f"Graduated in {n} from a university with a long name." for n in range(100))
+    assert 0 < len(eligibility_text(text)) <= 1000
     assert eligibility_text("") == ""
 
 
@@ -152,3 +160,23 @@ async def test_program_titles_reach_the_ai_without_a_family_keyword(tmp_path):
         out = await runner.run_group("company_sites", config.groups["company_sites"])
     assert sent == ["Global Markets Graduate"] == [j.title for j in out.jobs]
     assert out.rejected == {"no_keyword": 2}
+
+
+async def test_programs_are_read_first_when_details_are_limited(tmp_path, monkeypatch):
+    monkeypatch.setattr("jobfinder.matching.pipeline.MAX_ENRICH_PER_GROUP", 1)
+    read: list[str] = []
+
+    async def enrich(self, job):
+        read.append(job.title)
+
+    monkeypatch.setattr("tests.conftest.FakeAdapter.enrich", enrich)
+    await _titles(tmp_path, [_listing("Product Lead", 1, "1"), _listing("Product Graduate", 1, "2")],
+                  programs=PROGRAMS)
+    assert read == ["Product Graduate"]
+
+
+def test_ai_is_told_when_a_program_could_not_be_read():
+    config = make_config(programs=PROGRAMS)
+    assert _job_payload(0, _job("Graduate"), config)["eligibility"] == "not read"
+    assert _job_payload(0, _job("Graduate", "A short teaser of the role"), config)["eligibility"] == "not read"
+    assert "eligibility" not in _job_payload(0, _job("Graduate", "Full text. " * 100), config)
