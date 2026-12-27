@@ -248,6 +248,7 @@ class _Target:
     include_remote: bool = True
     label: str | None = None  # the configured city (None for a whole country)
     display: str = ""
+    group: str = ""  # digest heading (see LocationSpec.group)
 
     def matches(self, loc: str, norm: str, mentioned: set[str]) -> bool:
         if self.city_names:
@@ -279,7 +280,8 @@ class LocationMatcher:
                 names = city_aliases(spec.city, iso2) | {normalize_text(a) for a in spec.aliases}
             elif spec.aliases and iso2:
                 country_aliases()[iso2].update(normalize_text(a) for a in spec.aliases)
-            self.targets.append(_Target(iso2, names, spec.include_remote, spec.city, display_name(spec)))
+            self.targets.append(_Target(iso2, names, spec.include_remote, spec.city, display_name(spec),
+                                        spec.group or display_name(spec)))
             models.PLACE_WORDS.update(names)
         models.PLACE_WORDS.update(n for names in country_aliases().values() for n in names)
         self._target_cache: dict[str, _Target | None] = {}

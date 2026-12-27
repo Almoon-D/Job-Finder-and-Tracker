@@ -81,6 +81,11 @@ class LocationSpec(_Model):
     aliases: list[str] = Field(default_factory=list, description="Extra spellings for the city/country.")
     include_remote: bool = Field(True, description="Also match 'Remote' jobs in this country.")
     label: str | None = Field(None, description="Name shown in grouped digests (default: city or country name).")
+    group: str | None = Field(
+        None,
+        description="Digest heading shared by several places (Geneva and Zurich under 'Switzerland'). Default: the "
+        "label. Only the heading: the same title in two cities is still two offers.",
+    )
 
     @model_validator(mode="after")
     def _need_something(self) -> LocationSpec:

@@ -206,7 +206,7 @@ async def run(
                 waiting=len(outcome.held),
                 max_items=group.max_items,
                 family_labels={f.name: f.label or f.name.replace("_", " ").capitalize() for f in config.role_families},
-                place_order=[tg.display for tg in runner.locations.targets],
+                place_groups={tg.display: tg.group for tg in runner.locations.targets},
                 also_elsewhere=outcome.also_elsewhere,
                 buttons=tracker is not None and group.format in ("per_job", "grouped"),
                 tracker_status=tracker.statuses() if tracker is not None else {},
