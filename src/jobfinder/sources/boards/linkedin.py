@@ -17,15 +17,18 @@ small; never use it in a group polled every few minutes.
 from __future__ import annotations
 
 import asyncio
+import random
 import re
 from typing import Any
 
 from selectolax.parser import HTMLParser
 
+from ... import log
 from ...dates import parse_date
 from ...matching.location import country_name
 from ...models import Job, normalize_text
 from ..base import Adapter, register
+from ..http import HttpError
 from ..util import html_to_text
 
 SEARCH = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
@@ -105,18 +108,24 @@ class LinkedIn(Adapter):
         pages = self.source.max_pages if "max_pages" in self.source.model_fields_set else 3
         names = [str(n) for n in self.params.get("company_names") or []]
         queries = self.search_terms() or ([""] if self.params.get("company_ids") else [])
-        jobs: list[Job] = []
-        for q in queries:
-            for loc in self._locations() or [None]:
-                jobs += await self._search(q, loc, pages)
-        for name in names:
-            wanted = normalize_text(name)
-            for loc in self._locations() or [None]:
-                found = await self._search(name, loc, pages)
-                jobs += [j for j in found if wanted and wanted in normalize_text(j.company)]
+        locations = self._locations() or [None]
+        searches: list[tuple[str, str | None, int, str]] = [(q, loc, pages, "") for q in queries for loc in locations]
+        searches += [(n, loc, pages, normalize_text(n)) for n in names for loc in locations]
         if not names and not self.params.get("company_ids"):  # company-filtered sources skip coverage
-            for q in self.coverage_terms():
-                jobs += await self._search(q, self.params.get("coverage_location", "Europe"), 1)
+            europe = self.params.get("coverage_location", "Europe")
+            searches += [(q, europe, 1, "") for q in self.coverage_terms()]
+        # LinkedIn may cut a long run of searches short: a random order gives each one its turn across runs.
+        random.shuffle(searches)
+        jobs: list[Job] = []
+        for done, (keywords, loc, depth, company) in enumerate(searches):
+            try:
+                found = await self._search(keywords, loc, depth)
+            except HttpError as exc:
+                if exc.status not in (429, 999) or not jobs:
+                    raise
+                log.info(f"  linkedin: rate limited after {done} of {len(searches)} searches, keeping what was found")
+                break
+            jobs += [j for j in found if not company or company in normalize_text(j.company)]
         return list({j.key: j for j in jobs}.values())
 
     async def enrich(self, job: Job) -> None:

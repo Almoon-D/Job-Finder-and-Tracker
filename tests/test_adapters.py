@@ -428,3 +428,15 @@ async def test_jsonld_sitemap_reads_titles_from_the_urls_without_fetching_pages(
         jobs = await build_adapter(ctx).fetch()
     assert [(j.title, j.locations, j.posted_at.date().isoformat()) for j in jobs] == [
         ("Banquero a privado a gandía", ["Spain"], "2026-09-26")]
+
+
+@respx.mock
+async def test_linkedin_keeps_what_it_found_when_rate_limited(tmp_path):
+    ok = httpx.Response(200, text=fixture_text("linkedin.html"))
+    respx.get("https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search").mock(
+        side_effect=[ok, httpx.Response(429)])
+    ctx = ctx_for(tmp_path, type="linkedin", queries=["a", "b"], locations=["Germany"], max_pages=1)
+    ctx.http.cfg.retries = 0
+    async with ctx.http:
+        jobs = await build_adapter(ctx).fetch()
+    assert jobs
